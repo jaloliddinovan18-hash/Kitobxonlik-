@@ -86,7 +86,7 @@ function showAuth(tab = "in", note = "") {
       <select id="role">${Object.entries(ROLES).filter(([k])=>k!=="admin").map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select>
       <label for="fn">Ism-familiya</label><input id="fn" autocomplete="name">
       <label for="fc">Fakultet</label><select id="fc">${FACULTIES.map(f=>`<option>${f}</option>`).join("")}</select>
-      <div id="stu"><label for="gr">Guruh</label><input id="gr"><label for="tu">Tyutoringiz</label><input id="tu"></div>
+      <div id="stu"><label for="gr" id="grl">Guruh</label><input id="gr"><div id="tuw"><label for="tu">Tyutoringiz (ism-familiyasi)</label><input id="tu"></div></div>
       <label for="lg">HEMIS login</label><input id="lg" autocomplete="username">
       <label for="pw">Passport JSHSHIR raqami (14 raqam, parol bo‘ladi)</label><input id="pw" type="password" inputmode="numeric" maxlength="14">
       <div id="err"></div><p><button id="go" style="width:100%">Ariza yuborish</button></p>
@@ -96,7 +96,12 @@ function showAuth(tab = "in", note = "") {
   document.getElementById("tUp").onclick = () => showAuth("up");
   if (tab === "up") {
     const role = document.getElementById("role");
-    role.onchange = () => document.getElementById("stu").style.display = role.value === "talaba" ? "" : "none";
+    role.onchange = () => {
+      const r = role.value;
+      document.getElementById("stu").style.display = r === "talaba" || r === "tyutor" ? "" : "none";
+      document.getElementById("tuw").style.display = r === "talaba" ? "" : "none";
+      document.getElementById("grl").textContent = r === "tyutor" ? "Guruhlaringiz (vergul bilan, masalan: 101, 102)" : "Guruh";
+    };
   }
   document.getElementById("go").onclick = tab === "in" ? doLogin : doRegister;
 }
@@ -114,9 +119,10 @@ async function doLogin(e) {
 async function doRegister(e) {
   const b = e.target, role = val("role"), login = val("lg").toLowerCase(), pw = val("pw");
   const d = { role, full_name: val("fn"), faculty: val("fc"), jshshir: pw,
-              group_name: role === "talaba" ? val("gr") : null, tutor_name: role === "talaba" ? val("tu") : null };
+              group_name: role === "talaba" || role === "tyutor" ? val("gr") : null, tutor_name: role === "talaba" ? val("tu") : null };
   if (!d.full_name) return msg("err", "Ism-familiyangizni kiriting.");
   if (role === "talaba" && (!d.group_name || !d.tutor_name)) return msg("err", "Guruh va tyutoringizni kiriting.");
+  if (role === "tyutor" && !d.group_name) return msg("err", "Guruhlaringizni kiriting.");
   if (!validLogin(login)) return msg("err", "Login faqat lotin harflari, raqam, nuqta, tire yoki pastki chiziqdan iborat bo‘lsin (kamida 3 belgi).");
   if (!/^\d{14}$/.test(pw)) return msg("err", "JSHSHIR 14 ta raqamdan iborat bo‘lishi kerak.");
   b.disabled = true;
@@ -159,6 +165,7 @@ function showProfile(p) {
 let filter = "pending", rows = [], adminTab = "apps", curBook = null;
 async function showAdmin(me) {
   if (adminTab === "books") return showBooks(me);
+  if (adminTab === "report") return showReportTab(me);
   const { data, error } = await sb.from("profiles").select("*").neq("id", me.id).order("created_at", { ascending: false });
   rows = data || [];
   const n = s => rows.filter(r => r.status === s).length;
@@ -202,7 +209,7 @@ async function showAdmin(me) {
 
 /* ---------- Kitoblar va savollar ---------- */
 const MONTHS = ["Sinov testi (hisobga kirmaydi)","Yanvar","Fevral","Mart","Aprel","May"];
-const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button></div>`;
+const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button><button data-t="report" class="${adminTab==="report"?"on":""}">Natijalar</button></div>`;
 const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
 
 async function showBooks(me) {
@@ -281,7 +288,7 @@ const fmt = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 
 
 async function loadTests(p) {
   const box = document.getElementById("tests");
-  if (p.role !== "talaba") { box.innerHTML = `<div class="card"><p style="margin:0;color:var(--mute)">Natijalar va reyting keyingi bosqichda shu yerda paydo bo‘ladi.</p></div>`; return; }
+  if (p.role !== "talaba") return loadReport(box, p);
   const [b, a] = await Promise.all([
     sb.from("books").select("*").eq("is_open", true).order("week"),
     sb.from("attempts").select("*, books(title)").neq("status", "active").order("started_at", { ascending: false })]);
@@ -364,7 +371,7 @@ async function endQuiz(status, reason) {
   showResult(id, status === "kicked" ? "Test yakunlandi: " + reason + "." : "");
 }
 
-async function showResult(id, note = "") {
+async function showResult(id, note = "", back = route) {
   const { data, error } = await sb.rpc("get_result", { p_attempt: id });
   if (error) return alert(error.message);
   app.innerHTML = `<div class="top"><h2 style="margin:0">Natija</h2><button class="ghost" id="bk">Orqaga</button></div>
@@ -374,7 +381,69 @@ async function showResult(id, note = "") {
   <div class="card"><h3>Savollar bo‘yicha</h3>${data.items.map(it => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${it.pos}.</b> ${esc(it.q)}<br>
     ${it.chosen == null ? `<span style="color:var(--warn)">Javob berilmagan</span>` : it.ok ? `<span style="color:var(--ok)">To‘g‘ri javob berilgan</span>` : `<span style="color:var(--bad)">Noto‘g‘ri javob berilgan</span>`}
     ${it.correct != null ? `<br><span style="color:var(--mute)">To‘g‘ri javob: ${esc(it.options[it.correct])}</span>` : ""}</div>`).join("")}</div>`;
-  document.getElementById("bk").onclick = route;
+  document.getElementById("bk").onclick = back;
+}
+
+
+/* ---------- Natijalar va reyting (admin, rahbarlar, tyutorlar) ---------- */
+function showReportTab(me) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}<div id="rep"></div>`;
+  bindOut(); bindTabs(me);
+  loadReport(document.getElementById("rep"), me);
+}
+
+async function loadReport(box, me) {
+  box.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
+  const { data, error } = await sb.rpc("scoreboard");
+  if (error) { box.innerHTML = `<div class="msg e">${esc(error.message)}</div>`; return; }
+  const all = (data || []).map(r => ({ ...r, rank: 1 + data.filter(x => +x.total > +r.total).length }));
+  const fcs = [...new Set(all.map(r => r.faculty).filter(Boolean))];
+  box.innerHTML = `<div class="card"><h3>Reyting (faqat haqiqiy testlar, maksimum 20 ball)</h3>
+    <div class="grid"><div><label for="q">Qidirish (ism, guruh, tyutor)</label><input id="q"></div>
+    <div><label for="fc2">Fakultet</label><select id="fc2"><option value="">Hammasi</option>${fcs.map(f => `<option>${esc(f)}</option>`).join("")}</select></div></div>
+    <p><button class="sm ghost" id="csv">Excel (CSV) yuklab olish</button> <span id="cnt" style="color:var(--mute);font-size:14px"></span></p>
+    <div class="wrap" id="tb"></div></div>`;
+  let list = all;
+  const draw = () => {
+    const q = document.getElementById("q").value.toLowerCase().trim(), f = document.getElementById("fc2").value;
+    list = all.filter(r => (!f || r.faculty === f) && (!q || [r.full_name, r.group_name, r.tutor_name].join(" ").toLowerCase().includes(q)));
+    document.getElementById("cnt").textContent = `Talabalar: ${list.length}`;
+    document.getElementById("tb").innerHTML = list.length ? `<table><thead><tr><th>O‘rin</th><th>Ism-familiya</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Ball</th><th>Testlar</th><th>Chetlatish</th></tr></thead><tbody>
+      ${list.map((r, i) => `<tr data-i="${i}" style="cursor:pointer"><td>${r.rank}</td><td><b>${esc(r.full_name)}</b></td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td><b>${r.total}</b></td><td>${r.tests}</td><td style="color:${r.kicked ? "var(--bad)" : "inherit"}">${r.kicked}</td></tr>`).join("")}</tbody></table>`
+      : `<p style="color:var(--mute)">Talaba topilmadi.</p>`;
+    document.querySelectorAll("#tb tr[data-i]").forEach(tr => tr.onclick = () => showStudent(list[+tr.dataset.i], me, () => loadBack(me)));
+  };
+  document.getElementById("q").oninput = draw; document.getElementById("fc2").onchange = draw; draw();
+  document.getElementById("csv").onclick = () => {
+    const rows = [["O‘rin","Ism-familiya","Fakultet","Guruh","Tyutor","Ball","Testlar","Chetlatish"], ...list.map(r => [r.rank, r.full_name, r.faculty, r.group_name, r.tutor_name, r.total, r.tests, r.kicked])];
+    const csv = "\ufeff" + rows.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = "reyting.csv"; a.click();
+  };
+}
+const loadBack = me => me.role === "admin" ? showAdmin(me) : showProfile(me);
+
+async function showStudent(r, me, back) {
+  const { data: ats, error } = await sb.from("attempts").select("*, books(title,week)").eq("user_id", r.user_id).eq("trial", false).order("started_at");
+  const again = () => showStudent(r, me, back);
+  app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(r.full_name)}</h2><button class="ghost" id="bk">Orqaga</button></div>
+  ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
+  <div class="card"><dl><dt>Fakultet</dt><dd>${esc(r.faculty)}</dd><dt>Guruh</dt><dd>${esc(r.group_name)}</dd><dt>Tyutor</dt><dd>${esc(r.tutor_name)}</dd><dt>Jami ball</dt><dd><b>${r.total}</b> / 20 (o‘rin: ${r.rank})</dd></dl></div>
+  <div class="card"><h3>Topshirilgan testlar</h3><div id="ml"></div>${(ats || []).length ? (ats || []).map(a => `
+    <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(a.books?.title)}</b><br>
+      <small style="color:${a.status === "kicked" ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
+      ${a.status !== "active" ? `<button class="sm ghost" data-rs="${a.id}">Savollar bo‘yicha</button> ` : ""}
+      ${me.role === "admin" && a.status !== "finished" ? `<button class="sm bad" data-rt="${a.id}">Qayta ruxsat berish</button>` : ""}<span id="c${a.id}"></span></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
+  document.getElementById("bk").onclick = back;
+  app.querySelectorAll("[data-rs]").forEach(b => b.onclick = () => showResult(b.dataset.rs, "", again));
+  app.querySelectorAll("[data-rt]").forEach(b => b.onclick = () => {
+    const c = document.getElementById("c" + b.dataset.rt);
+    c.innerHTML = `<div class="msg w">Urinish o‘chiriladi va talaba testni qaytadan ishlay oladi. Davom etasizmi? <button class="sm ok" id="y${b.dataset.rt}">Ha</button></div>`;
+    document.getElementById("y" + b.dataset.rt).onclick = async () => {
+      const { error } = await sb.from("attempts").delete().eq("id", b.dataset.rt);
+      error ? alert(error.message) : (r.tests = Math.max(0, r.tests - 1), again());
+    };
+  });
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
