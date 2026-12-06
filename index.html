@@ -315,6 +315,7 @@ const fmt = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 
 
 async function loadTests(p) {
   const box = document.getElementById("tests");
+  if (p.role === "talaba") await sb.rpc("finalize_expired");
   if (p.role !== "talaba") return loadReport(box, p);
   const [b, a] = await Promise.all([
     sb.from("books").select("*").eq("is_open", true).order("week"),
@@ -426,6 +427,7 @@ function showReportTab(me) {
 }
 
 async function loadReport(box, me) {
+  if (me.role === "admin") await sb.rpc("finalize_expired");
   const PS = 50; let page = 0, q = "", fc = "", rows = [], total = 0, tm;
   box.innerHTML = `<div class="card"><h3>Reyting (faqat haqiqiy testlar, maksimum 20 ball)</h3>
     <div class="grid"><div><label for="q">Qidirish (ism, guruh, tyutor)</label><input id="q"></div>
