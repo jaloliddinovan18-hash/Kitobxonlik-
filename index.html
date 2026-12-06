@@ -200,7 +200,7 @@ async function showAdmin(me) {
 
 
 /* ---------- Kitoblar va savollar ---------- */
-const MONTHS = ["Yanvar","Fevral","Mart","Aprel","May"];
+const MONTHS = ["Sinov testi (hisobga kirmaydi)","Yanvar","Fevral","Mart","Aprel","May"];
 const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button></div>`;
 const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
 
@@ -209,9 +209,9 @@ async function showBooks(me) {
   const bs = data || [];
   app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
-  ${bs.length ? MONTHS.map((m, i) => `<div class="card"><h3>${m}</h3>${bs.filter(b => b.month === i + 1).map(b => `
+  ${bs.length ? MONTHS.map((m, i) => `<div class="card"><h3>${m}</h3>${bs.filter(b => b.month === i).map(b => `
     <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
-      <div><b>${(b.week - 1) % 4 + 1}-hafta.</b> ${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}</small></div>
+      <div>${b.month === 0 ? "" : `<b>${(b.week - 1) % 4 + 1}-hafta.</b> `}${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}</small></div>
       <button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div>`).join("")}</div>`).join("")
     : `<div class="msg w">Kitoblar ro‘yxati bo‘sh. 2-bosqich SQL ini Supabase da ishga tushiring.</div>`}
   <div id="prev"></div><input type="file" id="f" accept=".docx" hidden>`;
