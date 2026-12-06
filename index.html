@@ -359,8 +359,8 @@ function renderQuiz() {
 async function endQuiz(status, reason) {
   if (!QZ || !QZ.live) return;
   QZ.live = false; clearInterval(QZ.tick); document.removeEventListener("visibilitychange", QZ.vis);
-  const id = QZ.id; QZ = null;
-  await sb.rpc("finish_attempt", { p_attempt: id, p_status: status, p_reason: reason || null });
+  const id = QZ.id, ans = Object.fromEntries(QZ.qs.filter(x => x.chosen != null).map(x => [x.pos, x.chosen])); QZ = null;
+  await sb.rpc("finish_attempt", { p_attempt: id, p_status: status, p_reason: reason || null, p_answers: ans });
   showResult(id, status === "kicked" ? "Test yakunlandi: " + reason + "." : "");
 }
 
