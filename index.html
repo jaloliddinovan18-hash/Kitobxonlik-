@@ -339,9 +339,13 @@ function renderQuiz() {
     ${q.options.map((o, k) => `<button class="opt ${q.chosen === k ? "sel" : ""}" data-k="${k}">${"ABCDEF"[k]}) ${esc(o)}</button>`).join("")}</div>
   <div class="top"><button class="ghost" id="pv" ${QZ.i ? "" : "disabled"}>Oldingi</button><button class="ghost" id="nx" ${QZ.i < n - 1 ? "" : "disabled"}>Keyingi</button></div>
   <div class="chips">${QZ.qs.map((x, j) => `<button data-j="${j}" class="${j === QZ.i ? "on" : ""}" style="${x.chosen != null && j !== QZ.i ? "border-color:var(--ok);color:var(--ok)" : ""}">${j + 1}</button>`).join("")}</div>
-  <div id="fin"><button class="ok" id="fn">Testni yakunlash</button></div>`;
+  <div id="fin"><button class="ok" id="fn">Testni yakunlash</button></div><div id="svm"></div>`;
   updTm(Math.max(0, Math.round((QZ.end - Date.now()) / 1000)));
-  app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { q.chosen = +b.dataset.k; sb.rpc("save_answer", { p_attempt: QZ.id, p_pos: q.pos, p_choice: q.chosen }); renderQuiz(); });
+  app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { q.chosen = +b.dataset.k; sb.rpc("save_answer", { p_attempt: QZ.id, p_pos: q.pos, p_choice: q.chosen }).then(r => {
+      const m = document.getElementById("svm");
+      if (m && r.error) m.innerHTML = `<div class="msg e">Javob saqlanmadi: ${esc(r.error.message)}</div>`;
+    });
+    renderQuiz(); });
   app.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { QZ.i = +b.dataset.j; renderQuiz(); });
   document.getElementById("pv").onclick = () => { QZ.i--; renderQuiz(); };
   document.getElementById("nx").onclick = () => { QZ.i++; renderQuiz(); };
