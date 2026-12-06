@@ -325,13 +325,16 @@ async function loadTests(p) {
   if (p.role !== "talaba") return loadReport(box, p);
   const [b, a] = await Promise.all([
     sb.from("books").select("*").eq("is_open", true).order("week"),
-    sb.from("attempts").select("*, books(title)").neq("status", "active").order("started_at", { ascending: false })]);
+    sb.from("attempts").select("*, books(title,month)").neq("status", "active").order("started_at", { ascending: false })]);
   const yy = (String(p.group_name || "").trim().match(/(\d\d)$/) || [])[1], crs = yy ? 27 - +yy : null;
   const bks = (b.data || []).filter(k => !k.allowed_courses || k.allowed_courses.includes(crs)), ats = a.data || [];
+  const mo = [1, 2, 3, 4, 5].map(m => ats.filter(r => !r.trial && r.books?.month === m).reduce((t, r) => t + +(r.score || 0), 0));
   box.innerHTML = `<div class="card"><h3>Ochiq testlar</h3>${bks.length ? bks.map(k => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
       <div>${esc(k.title)}<br><small style="color:var(--mute)">${k.pick_count} ta savol, ${k.duration_min} daqiqa${k.week === 0 ? ". Hisobga kirmaydi" : ""}</small></div>
       <button class="sm" data-go="${k.id}">Boshlash</button></div>`).join("") : `<p style="margin:0;color:var(--mute)">Hozircha ochiq test yo‘q. Admin testni boshlaganda shu yerda paydo bo‘ladi.</p>`}</div>
+    <div class="card"><h3>Oylik ballarim</h3>${MONTHS.slice(1).map((m, i) => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--line)"><span>${m}</span><b>${mo[i].toFixed(2)} / 4</b></div>`).join("")}
+      <div style="display:flex;justify-content:space-between;padding:9px 0 0;border-top:2px solid var(--ink)"><b>Jami</b><b>${mo.reduce((t, x) => t + x, 0).toFixed(2)} / 20</b></div></div>
     ${ats.length ? `<div class="card"><h3>Natijalarim</h3>${ats.map(r => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
       <div>${esc(r.books?.title)}${r.trial ? " (sinov)" : ""}<br><small style="color:var(--mute)">${ST[r.status]}. Ball: <b>${r.score ?? 0}</b>, to‘g‘ri: ${r.correct_count ?? 0}/${r.total ?? 0}</small></div>
