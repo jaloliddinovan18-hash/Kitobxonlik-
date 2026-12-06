@@ -113,8 +113,8 @@ async function doLogin(e) {
   b.disabled = true;
   const { error } = await sb.auth.signInWithPassword({ email: login + DOMAIN, password: pw });
   b.disabled = false;
-  if (error) return msg("err", "Login yoki parol noto‘g‘ri.");
-  await route();
+  if (error) return msg("err", /invalid login|credentials/i.test(error.message) ? "Login yoki parol noto‘g‘ri." : "Xatolik: " + error.message);
+  try { await route(); } catch (err) { msg("err", "Sahifa ochilmadi: " + (err.message || err)); }
 }
 
 async function doRegister(e) {
