@@ -164,15 +164,16 @@ function showProfile(p) {
 }
 
 /* ---------- Admin paneli ---------- */
-let filter = "pending", rows = [], adminTab = "apps", curBook = null, appQ = "", appPage = 0;
+let filter = "pending", rows = [], adminTab = "apps", curBook = null, appQ = "", appPage = 0, appRole = "";
 async function showAdmin(me) {
   if (adminTab === "books") return showBooks(me);
   if (adminTab === "report") return showReportTab(me);
   const PS = 50, esq = appQ.replace(/[,()%*\\]/g, " ").trim();
   const addQ = q => esq ? q.or(`full_name.ilike.%${esq}%,login.ilike.%${esq}%,group_name.ilike.%${esq}%,tutor_name.ilike.%${esq}%`) : q;
-  const cnt = st => { const q = sb.from("profiles").select("id", { count: "exact", head: true }).neq("id", me.id); return st ? q.eq("status", st) : q; };
+  const cnt = st => { let q = sb.from("profiles").select("id", { count: "exact", head: true }).neq("id", me.id); if (appRole) q = q.eq("role", appRole); return st ? q.eq("status", st) : q; };
   let lq = sb.from("profiles").select("*", { count: "exact" }).neq("id", me.id);
   if (filter !== "all") lq = lq.eq("status", filter);
+  if (appRole) lq = lq.eq("role", appRole);
   lq = addQ(lq).order("created_at", { ascending: false }).range(appPage * PS, appPage * PS + PS - 1);
   const [L, cp, ca, cr, cl] = await Promise.all([lq, cnt("pending"), cnt("approved"), cnt("rejected"), cnt(null)]);
   const list = L.data || [], total = L.count ?? 0, error = L.error, pages = Math.max(1, Math.ceil(total / PS));
@@ -182,6 +183,7 @@ async function showAdmin(me) {
   <div class="card"><div class="chips">
     ${[["pending","Kutayotganlar"],["approved","Tasdiqlanganlar"],["rejected","Rad etilganlar"],["all","Hammasi"]]
       .map(([k,t]) => `<button data-f="${k}" class="${filter===k?"on":""}">${t} (${cc[k]})</button>`).join("")}</div>
+    <div class="chips">${[["", "Barcha rollar"], ...Object.entries(ROLES).filter(([k]) => k !== "admin")].map(([k, t]) => `<button data-r="${k}" class="${appRole === k ? "on" : ""}">${t}</button>`).join("")}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><input id="aq" style="flex:1;min-width:200px" value="${esc(appQ)}" placeholder="Qidirish: ism, login, guruh, tyutor"><button class="sm" id="aqb">Qidirish</button></div>
     ${filter === "pending" && total > 0 ? `<div id="bulk" style="margin-bottom:12px"><button class="sm ok" id="bk1">Hammasini tasdiqlash (${total})</button></div>` : ""}
     <div class="wrap">${list.length ? `<table><thead><tr><th>Ism-familiya</th><th>Rol</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Login</th><th>Holat</th><th></th></tr></thead><tbody>
@@ -196,6 +198,7 @@ async function showAdmin(me) {
     <div id="cmsg"></div><p><button id="chg">Saqlash</button></p></div>`;
   bindOut(); bindTabs(me);
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; appPage = 0; showAdmin(me); });
+  app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { appRole = b.dataset.r; appPage = 0; showAdmin(me); });
   const doQ = () => { appQ = document.getElementById("aq").value.trim(); appPage = 0; showAdmin(me); };
   document.getElementById("aqb").onclick = doQ; document.getElementById("aq").onkeydown = e => e.key === "Enter" && doQ();
   document.getElementById("pp").onclick = () => { appPage--; showAdmin(me); };
@@ -207,7 +210,9 @@ async function showAdmin(me) {
     document.getElementById("bn").onclick = () => showAdmin(me);
     document.getElementById("by").onclick = async e => {
       e.target.disabled = true;
-      const { error } = await addQ(sb.from("profiles").update({ status: "approved" }).neq("id", me.id).eq("status", "pending"));
+      let u = sb.from("profiles").update({ status: "approved" }).neq("id", me.id).eq("status", "pending");
+      if (appRole) u = u.eq("role", appRole);
+      const { error } = await addQ(u);
       error ? alert(error.message) : (appPage = 0, showAdmin(me));
     };
   };
