@@ -221,16 +221,19 @@ async function showBooks(me) {
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
   ${bs.length ? MONTHS.map((m, i) => `<div class="card"><h3>${m}</h3>${bs.filter(b => b.month === i).map(b => `
     <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
-      <div>${b.month === 0 ? "" : `<b>${(b.week - 1) % 4 + 1}-hafta.</b> `}${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}${b.is_open ? ". <b style=\"color:var(--ok)\">Test ochiq</b>" : ""}</small></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sm ${b.is_open ? "bad" : "ok"}" data-tg="${b.id}" data-open="${b.is_open}">${b.is_open ? "Testni yopish" : "Testni ochish"}</button><button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div></div>`).join("")}</div>`).join("")
+      <div>${b.month === 0 ? "" : `<b>${(b.week - 1) % 4 + 1}-hafta.</b> `}${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}${b.is_open ? ". <b style=\"color:var(--ok)\">Test ochiq" + (b.allowed_courses ? " (" + b.allowed_courses.join(", ") + "-kurs)" : "") + "</b>" : ""}</small></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sm ${b.is_open ? "bad" : "ok"}" data-tg="${b.id}" data-open="${b.is_open}">${b.is_open ? "Testni yopish" : "Testni ochish"}</button><button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div>
+      ${b.week === 0 ? "" : `<div style="width:100%;font-size:14px;color:var(--mute)">Ochiladigan kurslar:${[1, 2, 3, 4].map(c => `<label style="margin-left:10px;display:inline-flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" style="width:auto" data-bk="${b.id}" data-c="${c}" ${!b.allowed_courses || b.allowed_courses.includes(c) ? "checked" : ""}>${c}-kurs</label>`).join("")}</div>`}</div>`).join("")}</div>`).join("")
     : `<div class="msg w">Kitoblar ro‘yxati bo‘sh. 2-bosqich SQL ini Supabase da ishga tushiring.</div>`}
   <div id="prev"></div><input type="file" id="f" accept=".docx" hidden>`;
   bindOut(); bindTabs(me);
   const f = document.getElementById("f");
   app.querySelectorAll("[data-up]").forEach(b => b.onclick = () => { curBook = bs.find(x => x.id === b.dataset.up); f.value = ""; f.click(); });
+  const selCourses = id => { const x = [...app.querySelectorAll(`[data-bk="${id}"]`)].filter(i => i.checked).map(i => +i.dataset.c); return x.length === 4 ? null : x; };
+  app.querySelectorAll("[data-bk]").forEach(i => i.onchange = () => sb.from("books").update({ allowed_courses: selCourses(i.dataset.bk) }).eq("id", i.dataset.bk).then(r => r.error && alert(r.error.message)));
   app.querySelectorAll("[data-tg]").forEach(b => b.onclick = async () => {
     b.disabled = true;
-    const { error } = await sb.from("books").update({ is_open: b.dataset.open !== "true" }).eq("id", b.dataset.tg);
+    const { error } = await sb.from("books").update({ is_open: b.dataset.open !== "true", allowed_courses: selCourses(b.dataset.tg) }).eq("id", b.dataset.tg);
     error ? alert("Xatolik: " + error.message) : showBooks(me);
   });
   f.onchange = e => handleDocx(e.target.files[0], curBook, me);
@@ -294,7 +297,8 @@ async function loadTests(p) {
   const [b, a] = await Promise.all([
     sb.from("books").select("*").eq("is_open", true).order("week"),
     sb.from("attempts").select("*, books(title)").neq("status", "active").order("started_at", { ascending: false })]);
-  const bks = b.data || [], ats = a.data || [];
+  const yy = (String(p.group_name || "").trim().match(/(\d\d)$/) || [])[1], crs = yy ? 27 - +yy : null;
+  const bks = (b.data || []).filter(k => !k.allowed_courses || k.allowed_courses.includes(crs)), ats = a.data || [];
   box.innerHTML = `<div class="card"><h3>Ochiq testlar</h3>${bks.length ? bks.map(k => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
       <div>${esc(k.title)}<br><small style="color:var(--mute)">${k.pick_count} ta savol, ${k.duration_min} daqiqa${k.week === 0 ? ". Hisobga kirmaydi" : ""}</small></div>
