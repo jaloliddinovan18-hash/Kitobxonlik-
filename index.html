@@ -33,6 +33,7 @@ button:disabled{opacity:.5;cursor:wait}
 .chips button{background:#fff;color:var(--ink);border:1px solid var(--line)}
 .chips button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 .wrap{overflow-x:auto}
+.opt{display:block;width:100%;text-align:left;background:#fff;color:var(--ink);border:1px solid var(--line);margin:8px 0;font-weight:400;padding:12px 14px}.opt.sel{background:#e7effb;border-color:var(--blue);font-weight:600}
 table{border-collapse:collapse;width:100%;min-width:820px;font-size:14px}
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--mute);font-weight:600;background:#f9fafc}
@@ -150,8 +151,8 @@ function showProfile(p) {
     <dt>Rol</dt><dd>${ROLES[p.role]}</dd><dt>Fakultet</dt><dd>${esc(p.faculty)}</dd>
     ${p.role === "talaba" ? `<dt>Guruh</dt><dd>${esc(p.group_name)}</dd><dt>Tyutor</dt><dd>${esc(p.tutor_name)}</dd>` : ""}
     <dt>HEMIS login</dt><dd>${esc(p.login)}</dd></dl></div>
-  <div class="card"><p style="margin:0;color:var(--mute)">Testlar va natijalar keyingi bosqichlarda shu yerda paydo bo‘ladi.</p></div>`;
-  bindOut();
+  <div id="tests"></div>`;
+  bindOut(); loadTests(p);
 }
 
 /* ---------- Admin paneli ---------- */
@@ -211,13 +212,18 @@ async function showBooks(me) {
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
   ${bs.length ? MONTHS.map((m, i) => `<div class="card"><h3>${m}</h3>${bs.filter(b => b.month === i).map(b => `
     <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
-      <div>${b.month === 0 ? "" : `<b>${(b.week - 1) % 4 + 1}-hafta.</b> `}${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}</small></div>
-      <button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div>`).join("")}</div>`).join("")
+      <div>${b.month === 0 ? "" : `<b>${(b.week - 1) % 4 + 1}-hafta.</b> `}${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}${b.is_open ? ". <b style=\"color:var(--ok)\">Test ochiq</b>" : ""}</small></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sm ${b.is_open ? "bad" : "ok"}" data-tg="${b.id}" data-open="${b.is_open}">${b.is_open ? "Testni yopish" : "Testni ochish"}</button><button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div></div>`).join("")}</div>`).join("")
     : `<div class="msg w">Kitoblar ro‘yxati bo‘sh. 2-bosqich SQL ini Supabase da ishga tushiring.</div>`}
   <div id="prev"></div><input type="file" id="f" accept=".docx" hidden>`;
   bindOut(); bindTabs(me);
   const f = document.getElementById("f");
   app.querySelectorAll("[data-up]").forEach(b => b.onclick = () => { curBook = bs.find(x => x.id === b.dataset.up); f.value = ""; f.click(); });
+  app.querySelectorAll("[data-tg]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const { error } = await sb.from("books").update({ is_open: b.dataset.open !== "true" }).eq("id", b.dataset.tg);
+    error ? alert("Xatolik: " + error.message) : showBooks(me);
+  });
   f.onchange = e => handleDocx(e.target.files[0], curBook, me);
 }
 
@@ -266,6 +272,105 @@ async function handleDocx(file, book, me) {
       showBooks(me);
     };
   } catch (err) { box.innerHTML = `<div class="msg e">Fayl o‘qilmadi: ${esc(err.message)}</div>`; }
+}
+
+
+/* ---------- Talaba: testlar ---------- */
+const ST = { finished: "Yakunlangan", kicked: "Chetlatilgan", active: "Davom etmoqda" };
+const fmt = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+
+async function loadTests(p) {
+  const box = document.getElementById("tests");
+  if (p.role !== "talaba") { box.innerHTML = `<div class="card"><p style="margin:0;color:var(--mute)">Natijalar va reyting keyingi bosqichda shu yerda paydo bo‘ladi.</p></div>`; return; }
+  const [b, a] = await Promise.all([
+    sb.from("books").select("*").eq("is_open", true).order("week"),
+    sb.from("attempts").select("*, books(title)").neq("status", "active").order("started_at", { ascending: false })]);
+  const bks = b.data || [], ats = a.data || [];
+  box.innerHTML = `<div class="card"><h3>Ochiq testlar</h3>${bks.length ? bks.map(k => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
+      <div>${esc(k.title)}<br><small style="color:var(--mute)">${k.pick_count} ta savol, ${k.duration_min} daqiqa${k.week === 0 ? ". Hisobga kirmaydi" : ""}</small></div>
+      <button class="sm" data-go="${k.id}">Boshlash</button></div>`).join("") : `<p style="margin:0;color:var(--mute)">Hozircha ochiq test yo‘q. Admin testni boshlaganda shu yerda paydo bo‘ladi.</p>`}</div>
+    ${ats.length ? `<div class="card"><h3>Natijalarim</h3>${ats.map(r => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
+      <div>${esc(r.books?.title)}${r.trial ? " (sinov)" : ""}<br><small style="color:var(--mute)">${ST[r.status]}. Ball: <b>${r.score ?? 0}</b>, to‘g‘ri: ${r.correct_count ?? 0}/${r.total ?? 0}</small></div>
+      <button class="sm ghost" data-rs="${r.id}">Batafsil</button></div>`).join("")}</div>` : ""}`;
+  box.querySelectorAll("[data-go]").forEach(x => x.onclick = () => showRules(bks.find(k => k.id === x.dataset.go), p));
+  box.querySelectorAll("[data-rs]").forEach(x => x.onclick = () => showResult(x.dataset.rs));
+}
+
+function showRules(b, p) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(b.title)}</h2></div><div class="card"><h3>Test qoidalari</h3>
+    <ul style="padding-left:20px;line-height:1.7"><li>${b.pick_count} ta savol, ${b.duration_min} daqiqa. Vaqt serverda hisoblanadi.</li>
+    <li>Test boshlangach boshqa oyna yoki ilovaga o‘tsangiz, test <b>avtomatik yakunlanadi</b> va qayta ishlab bo‘lmaydi.</li>
+    <li>Sahifani yopib qayta ochsangiz ham test yakunlanadi.</li><li>Har javobingiz bosilganda saqlanadi.</li></ul>
+    <div id="err"></div><p><button id="go2">Tushundim, boshlash</button> <button class="ghost" id="no">Orqaga</button></p></div>`;
+  document.getElementById("no").onclick = route;
+  document.getElementById("go2").onclick = async e => {
+    e.target.disabled = true;
+    const { data, error } = await sb.rpc("start_attempt", { p_book: b.id });
+    if (error) { e.target.disabled = false; return msg("err", error.message); }
+    if (data.resumed) { await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
+    showQuiz(data.id);
+  };
+}
+
+let QZ = null;
+async function showQuiz(id) {
+  const { data, error } = await sb.rpc("get_attempt", { p_attempt: id });
+  if (error) return alert(error.message);
+  if (data.status !== "active") return showResult(id);
+  const off = new Date(data.now).getTime() - Date.now();
+  QZ = { id, qs: data.questions, i: 0, end: new Date(data.deadline).getTime() - off, live: true, left: false };
+  renderQuiz();
+  QZ.tick = setInterval(() => { const s = Math.max(0, Math.round((QZ.end - Date.now()) / 1000)); updTm(s); if (s <= 0) endQuiz("finished"); }, 500);
+  QZ.vis = () => {
+    if (!QZ || !QZ.live) return;
+    if (document.visibilityState === "hidden") { QZ.left = true; endQuiz("kicked", "Boshqa oyna yoki ilovaga o‘tildi"); }
+    else if (QZ.left) endQuiz("kicked", "Boshqa oyna yoki ilovaga o‘tildi");
+  };
+  document.addEventListener("visibilitychange", QZ.vis);
+}
+const updTm = s => { const t = document.getElementById("tm"); if (t) t.textContent = fmt(s); };
+
+function renderQuiz() {
+  const q = QZ.qs[QZ.i], n = QZ.qs.length, left = QZ.qs.filter(x => x.chosen == null).length;
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Savol ${QZ.i + 1} / ${n}</h2><div style="font:600 22px Georgia,serif" id="tm"></div></div>
+  <div class="card"><p style="font-size:18px;margin-top:0">${esc(q.q)}</p>
+    ${q.options.map((o, k) => `<button class="opt ${q.chosen === k ? "sel" : ""}" data-k="${k}">${"ABCDEF"[k]}) ${esc(o)}</button>`).join("")}</div>
+  <div class="top"><button class="ghost" id="pv" ${QZ.i ? "" : "disabled"}>Oldingi</button><button class="ghost" id="nx" ${QZ.i < n - 1 ? "" : "disabled"}>Keyingi</button></div>
+  <div class="chips">${QZ.qs.map((x, j) => `<button data-j="${j}" class="${j === QZ.i ? "on" : ""}" style="${x.chosen != null && j !== QZ.i ? "border-color:var(--ok);color:var(--ok)" : ""}">${j + 1}</button>`).join("")}</div>
+  <div id="fin"><button class="ok" id="fn">Testni yakunlash</button></div>`;
+  updTm(Math.max(0, Math.round((QZ.end - Date.now()) / 1000)));
+  app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { q.chosen = +b.dataset.k; sb.rpc("save_answer", { p_attempt: QZ.id, p_pos: q.pos, p_choice: q.chosen }); renderQuiz(); });
+  app.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { QZ.i = +b.dataset.j; renderQuiz(); });
+  document.getElementById("pv").onclick = () => { QZ.i--; renderQuiz(); };
+  document.getElementById("nx").onclick = () => { QZ.i++; renderQuiz(); };
+  document.getElementById("fn").onclick = () => {
+    document.getElementById("fin").innerHTML = `<div class="msg w">Yakunlaysizmi? Javobsiz savollar: ${left}. Yakunlagach qaytib bo‘lmaydi.</div><p><button class="ok" id="y">Ha, yakunlash</button> <button class="ghost" id="n">Yo‘q</button></p>`;
+    document.getElementById("y").onclick = () => endQuiz("finished");
+    document.getElementById("n").onclick = renderQuiz;
+  };
+}
+
+async function endQuiz(status, reason) {
+  if (!QZ || !QZ.live) return;
+  QZ.live = false; clearInterval(QZ.tick); document.removeEventListener("visibilitychange", QZ.vis);
+  const id = QZ.id; QZ = null;
+  await sb.rpc("finish_attempt", { p_attempt: id, p_status: status, p_reason: reason || null });
+  showResult(id, status === "kicked" ? "Test yakunlandi: " + reason + "." : "");
+}
+
+async function showResult(id, note = "") {
+  const { data, error } = await sb.rpc("get_result", { p_attempt: id });
+  if (error) return alert(error.message);
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Natija</h2><button class="ghost" id="bk">Orqaga</button></div>
+  ${note ? `<div class="msg e" style="margin-top:0;margin-bottom:14px">${esc(note)}</div>` : ""}
+  <div class="card"><p style="font-size:20px;margin:0">Ball: <b>${data.score}</b> (to‘g‘ri: ${data.correct} / ${data.total})</p>
+    <p style="color:var(--mute);margin-bottom:0">Holat: ${ST[data.status]}${data.trial ? ". Sinov testi hisobga kirmaydi." : ""}</p></div>
+  <div class="card"><h3>Savollar bo‘yicha</h3>${data.items.map(it => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${it.pos}.</b> ${esc(it.q)}<br>
+    ${it.chosen == null ? `<span style="color:var(--warn)">Javob berilmagan</span>` : it.ok ? `<span style="color:var(--ok)">To‘g‘ri javob berilgan</span>` : `<span style="color:var(--bad)">Noto‘g‘ri javob berilgan</span>`}
+    ${it.correct != null ? `<br><span style="color:var(--mute)">To‘g‘ri javob: ${esc(it.options[it.correct])}</span>` : ""}</div>`).join("")}</div>`;
+  document.getElementById("bk").onclick = route;
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
