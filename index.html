@@ -53,6 +53,7 @@ dl{margin:0;display:grid;grid-template-columns:140px 1fr;gap:8px 10px}dt{color:v
 <main id="app"></main>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
 <script>
 /* === SOZLAMA: Supabase > Project Settings > API dan oling === */
 const SUPABASE_URL = "https://ljkdjfpjmmtqzfcsfehb.supabase.co";
@@ -154,13 +155,14 @@ function showProfile(p) {
 }
 
 /* ---------- Admin paneli ---------- */
-let filter = "pending", rows = [];
+let filter = "pending", rows = [], adminTab = "apps", curBook = null;
 async function showAdmin(me) {
+  if (adminTab === "books") return showBooks(me);
   const { data, error } = await sb.from("profiles").select("*").neq("id", me.id).order("created_at", { ascending: false });
   rows = data || [];
   const n = s => rows.filter(r => r.status === s).length;
   const list = filter === "all" ? rows : rows.filter(r => r.status === filter);
-  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
   ${error ? `<div class="msg e">Ma’lumot olinmadi: ${esc(error.message)}</div>` : ""}
   <div class="card"><div class="chips">
     ${[["pending","Kutayotganlar",n("pending")],["approved","Tasdiqlanganlar",n("approved")],["rejected","Rad etilganlar",n("rejected")],["all","Hammasi",rows.length]]
@@ -174,7 +176,7 @@ async function showAdmin(me) {
     <label for="nl">Yangi login (o‘zgartirmasangiz bo‘sh qoldiring)</label><input id="nl" value="${esc(me.login)}">
     <label for="np">Yangi parol (kamida 8 belgi)</label><input id="np" type="password" autocomplete="new-password">
     <div id="cmsg"></div><p><button id="chg">Saqlash</button></p></div>`;
-  bindOut();
+  bindOut(); bindTabs(me);
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; showAdmin(me); });
   app.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
     b.disabled = true;
@@ -194,6 +196,76 @@ async function showAdmin(me) {
     msg("cmsg", "Saqlandi. Keyingi kirishda yangi ma’lumotlardan foydalaning.", "s");
     me.login = login; e.target.disabled = false; document.getElementById("np").value = "";
   };
+}
+
+
+/* ---------- Kitoblar va savollar ---------- */
+const MONTHS = ["Yanvar","Fevral","Mart","Aprel","May"];
+const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button></div>`;
+const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
+
+async function showBooks(me) {
+  const { data, error } = await sb.from("books").select("*, questions(count)").order("week");
+  const bs = data || [];
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
+  ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
+  ${bs.length ? MONTHS.map((m, i) => `<div class="card"><h3>${m}</h3>${bs.filter(b => b.month === i + 1).map(b => `
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
+      <div><b>${(b.week - 1) % 4 + 1}-hafta.</b> ${esc(b.title)}<br><small style="color:var(--mute)">${esc(b.author)}. Savollar: ${b.questions?.[0]?.count ?? 0}</small></div>
+      <button class="sm" data-up="${b.id}">Savol yuklash (.docx)</button></div>`).join("")}</div>`).join("")
+    : `<div class="msg w">Kitoblar ro‘yxati bo‘sh. 2-bosqich SQL ini Supabase da ishga tushiring.</div>`}
+  <div id="prev"></div><input type="file" id="f" accept=".docx" hidden>`;
+  bindOut(); bindTabs(me);
+  const f = document.getElementById("f");
+  app.querySelectorAll("[data-up]").forEach(b => b.onclick = () => { curBook = bs.find(x => x.id === b.dataset.up); f.value = ""; f.click(); });
+  f.onchange = e => handleDocx(e.target.files[0], curBook, me);
+}
+
+function parseQs(text) {
+  const qs = [], problems = []; let cur = null;
+  const close = () => {
+    if (!cur) return;
+    const n = qs.length + problems.length + 1;
+    if (cur.options.length >= 2 && cur.correct.length === 1) qs.push({ q_text: cur.q.trim(), options: cur.options, correct: cur.correct[0] });
+    else problems.push(`${n}-savol (“${cur.q.slice(0, 40)}”): ` + (cur.options.length < 2 ? "variantlar yetarli emas" : cur.correct.length === 0 ? "to‘g‘ri javob (#) belgilanmagan" : "bir nechta # belgisi bor"));
+    cur = null;
+  };
+  for (const raw of text.split(/\r?\n/)) {
+    const l = raw.trim(); if (!l) continue;
+    const m = l.match(/^(#?)\s*[A-Ea-e]\s*[\).]\s*(#?)\s*(.+)$/) || l.match(/^(#)\s*()(.+)$/);
+    if (m && cur) { if (m[1] || m[2]) cur.correct.push(cur.options.length); cur.options.push(m[3].trim()); }
+    else if (cur && cur.options.length === 0) cur.q += " " + l;
+    else { close(); cur = { q: l.replace(/^\d+\s*[\).]\s*/, ""), options: [], correct: [] }; }
+  }
+  close();
+  return { qs, problems };
+}
+
+async function handleDocx(file, book, me) {
+  if (!file || !book) return;
+  const box = document.getElementById("prev");
+  box.innerHTML = `<div class="msg w">Fayl o‘qilmoqda...</div>`;
+  try {
+    const { value } = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    const { qs, problems } = parseQs(value);
+    box.innerHTML = `<div class="card"><h3>${esc(book.title)}: tekshiruv</h3>
+      <p>Topilgan savollar: <b>${qs.length}</b>${qs.length !== 100 ? " (kutilgan: 100)" : ""}. Muammoli: <b>${problems.length}</b>.</p>
+      ${problems.length ? `<div class="msg e">${problems.slice(0, 8).map(esc).join("<br>")}</div><p style="font-size:13px;color:var(--mute)">Faylni tuzatib, qayta yuklang.</p>` : ""}
+      ${qs[0] ? `<p style="color:var(--mute)">Birinchi savol: ${esc(qs[0].q_text)}<br>To‘g‘ri javob: ${esc(qs[0].options[qs[0].correct])}</p>` : ""}
+      <div id="smsg"></div><button id="sv" ${qs.length && !problems.length ? "" : "disabled"}>Saqlash (${qs.length} ta)</button>
+      <p style="font-size:13px;color:var(--mute)">Saqlasangiz, bu kitobning avvalgi savollari almashtiriladi.</p></div>`;
+    box.scrollIntoView({ behavior: "smooth" });
+    document.getElementById("sv").onclick = async e => {
+      e.target.disabled = true;
+      const del = await sb.from("questions").delete().eq("book_id", book.id);
+      if (del.error) { e.target.disabled = false; return msg("smsg", "Xatolik: " + del.error.message); }
+      for (let i = 0; i < qs.length; i += 50) {
+        const { error } = await sb.from("questions").insert(qs.slice(i, i + 50).map(q => ({ ...q, book_id: book.id })));
+        if (error) { e.target.disabled = false; return msg("smsg", "Xatolik: " + error.message); }
+      }
+      showBooks(me);
+    };
+  } catch (err) { box.innerHTML = `<div class="msg e">Fayl o‘qilmadi: ${esc(err.message)}</div>`; }
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
