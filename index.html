@@ -164,30 +164,52 @@ function showProfile(p) {
 }
 
 /* ---------- Admin paneli ---------- */
-let filter = "pending", rows = [], adminTab = "apps", curBook = null;
+let filter = "pending", rows = [], adminTab = "apps", curBook = null, appQ = "", appPage = 0;
 async function showAdmin(me) {
   if (adminTab === "books") return showBooks(me);
   if (adminTab === "report") return showReportTab(me);
-  const { data, error } = await sb.from("profiles").select("*").neq("id", me.id).order("created_at", { ascending: false });
-  rows = data || [];
-  const n = s => rows.filter(r => r.status === s).length;
-  const list = filter === "all" ? rows : rows.filter(r => r.status === filter);
+  const PS = 50, esq = appQ.replace(/[,()%*\\]/g, " ").trim();
+  const addQ = q => esq ? q.or(`full_name.ilike.%${esq}%,login.ilike.%${esq}%,group_name.ilike.%${esq}%,tutor_name.ilike.%${esq}%`) : q;
+  const cnt = st => { const q = sb.from("profiles").select("id", { count: "exact", head: true }).neq("id", me.id); return st ? q.eq("status", st) : q; };
+  let lq = sb.from("profiles").select("*", { count: "exact" }).neq("id", me.id);
+  if (filter !== "all") lq = lq.eq("status", filter);
+  lq = addQ(lq).order("created_at", { ascending: false }).range(appPage * PS, appPage * PS + PS - 1);
+  const [L, cp, ca, cr, cl] = await Promise.all([lq, cnt("pending"), cnt("approved"), cnt("rejected"), cnt(null)]);
+  const list = L.data || [], total = L.count ?? 0, error = L.error, pages = Math.max(1, Math.ceil(total / PS));
+  const cc = { pending: cp.count ?? 0, approved: ca.count ?? 0, rejected: cr.count ?? 0, all: cl.count ?? 0 };
   app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
   ${error ? `<div class="msg e">Ma’lumot olinmadi: ${esc(error.message)}</div>` : ""}
   <div class="card"><div class="chips">
-    ${[["pending","Kutayotganlar",n("pending")],["approved","Tasdiqlanganlar",n("approved")],["rejected","Rad etilganlar",n("rejected")],["all","Hammasi",rows.length]]
-      .map(([k,t,c]) => `<button data-f="${k}" class="${filter===k?"on":""}">${t} (${c})</button>`).join("")}</div>
+    ${[["pending","Kutayotganlar"],["approved","Tasdiqlanganlar"],["rejected","Rad etilganlar"],["all","Hammasi"]]
+      .map(([k,t]) => `<button data-f="${k}" class="${filter===k?"on":""}">${t} (${cc[k]})</button>`).join("")}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><input id="aq" style="flex:1;min-width:200px" value="${esc(appQ)}" placeholder="Qidirish: ism, login, guruh, tyutor"><button class="sm" id="aqb">Qidirish</button></div>
+    ${filter === "pending" && total > 0 ? `<div id="bulk" style="margin-bottom:12px"><button class="sm ok" id="bk1">Hammasini tasdiqlash (${total})</button></div>` : ""}
     <div class="wrap">${list.length ? `<table><thead><tr><th>Ism-familiya</th><th>Rol</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Login</th><th>Holat</th><th></th></tr></thead><tbody>
     ${list.map(r => `<tr><td>${esc(r.full_name)}</td><td>${ROLES[r.role]}</td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td>${esc(r.login)}</td>
       <td class="st ${r.status}">${STATUS[r.status]}</td>
       <td style="white-space:nowrap">${r.status !== "approved" ? `<button class="sm ok" data-a="approved" data-id="${r.id}">Tasdiqlash</button> ` : ""}${r.status !== "rejected" ? `<button class="sm bad" data-a="rejected" data-id="${r.id}">Rad etish</button>` : ""}</td></tr>`).join("")}
-    </tbody></table>` : `<p style="color:var(--mute)">Bu bo‘limda hozircha hech kim yo‘q.</p>`}</div></div>
+    </tbody></table>` : `<p style="color:var(--mute)">Bu bo‘limda hozircha hech kim yo‘q.</p>`}</div>
+    <div class="top" style="margin:12px 0 0"><button class="sm ghost" id="pp" ${appPage ? "" : "disabled"}>Oldingi</button><span style="color:var(--mute)">Sahifa ${appPage + 1} / ${pages}</span><button class="sm ghost" id="pn" ${appPage < pages - 1 ? "" : "disabled"}>Keyingi</button></div></div>
   <div class="card" style="max-width:460px"><h3>Admin login va parolini o‘zgartirish</h3>
     <label for="nl">Yangi login (o‘zgartirmasangiz bo‘sh qoldiring)</label><input id="nl" value="${esc(me.login)}">
     <label for="np">Yangi parol (kamida 8 belgi)</label><input id="np" type="password" autocomplete="new-password">
     <div id="cmsg"></div><p><button id="chg">Saqlash</button></p></div>`;
   bindOut(); bindTabs(me);
-  app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; showAdmin(me); });
+  app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; appPage = 0; showAdmin(me); });
+  const doQ = () => { appQ = document.getElementById("aq").value.trim(); appPage = 0; showAdmin(me); };
+  document.getElementById("aqb").onclick = doQ; document.getElementById("aq").onkeydown = e => e.key === "Enter" && doQ();
+  document.getElementById("pp").onclick = () => { appPage--; showAdmin(me); };
+  document.getElementById("pn").onclick = () => { appPage++; showAdmin(me); };
+  const bk1 = document.getElementById("bk1");
+  if (bk1) bk1.onclick = () => {
+    document.getElementById("bulk").innerHTML = `<div class="msg w">${total} ta arizani tasdiqlaysizmi? (Qidiruv bo‘yicha barchasi tasdiqlanadi.) <button class="sm ok" id="by">Ha, tasdiqlash</button> <button class="sm ghost" id="bn">Yo‘q</button></div>`;
+    document.getElementById("bn").onclick = () => showAdmin(me);
+    document.getElementById("by").onclick = async e => {
+      e.target.disabled = true;
+      const { error } = await addQ(sb.from("profiles").update({ status: "approved" }).neq("id", me.id).eq("status", "pending"));
+      error ? alert(error.message) : (appPage = 0, showAdmin(me));
+    };
+  };
   app.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
     b.disabled = true;
     const { error } = await sb.from("profiles").update({ status: b.dataset.a }).eq("id", b.dataset.id);
@@ -404,33 +426,41 @@ function showReportTab(me) {
 }
 
 async function loadReport(box, me) {
-  box.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
-  const { data, error } = await sb.rpc("scoreboard");
-  if (error) { box.innerHTML = `<div class="msg e">${esc(error.message)}</div>`; return; }
-  const all = (data || []).map(r => ({ ...r, rank: 1 + data.filter(x => +x.total > +r.total).length }));
-  const fcs = [...new Set(all.map(r => r.faculty).filter(Boolean))];
+  const PS = 50; let page = 0, q = "", fc = "", rows = [], total = 0, tm;
   box.innerHTML = `<div class="card"><h3>Reyting (faqat haqiqiy testlar, maksimum 20 ball)</h3>
     <div class="grid"><div><label for="q">Qidirish (ism, guruh, tyutor)</label><input id="q"></div>
-    <div><label for="fc2">Fakultet</label><select id="fc2"><option value="">Hammasi</option>${fcs.map(f => `<option>${esc(f)}</option>`).join("")}</select></div></div>
+    <div><label for="fc2">Fakultet</label><select id="fc2"><option value="">Hammasi</option>${FACULTIES.map(f => `<option>${esc(f)}</option>`).join("")}</select></div></div>
     <p><button class="sm ghost" id="csv">Excel (CSV) yuklab olish</button> <span id="cnt" style="color:var(--mute);font-size:14px"></span></p>
-    <div class="wrap" id="tb"></div></div>`;
-  let list = all;
-  const draw = () => {
-    const q = document.getElementById("q").value.toLowerCase().trim(), f = document.getElementById("fc2").value;
-    list = all.filter(r => (!f || r.faculty === f) && (!q || [r.full_name, r.group_name, r.tutor_name].join(" ").toLowerCase().includes(q)));
-    document.getElementById("cnt").textContent = `Talabalar: ${list.length}`;
-    document.getElementById("tb").innerHTML = list.length ? `<table><thead><tr><th>O‘rin</th><th>Ism-familiya</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Ball</th><th>Testlar</th><th>Chetlatish</th></tr></thead><tbody>
-      ${list.map((r, i) => `<tr data-i="${i}" style="cursor:pointer"><td>${r.rank}</td><td><b>${esc(r.full_name)}</b></td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td><b>${r.total}</b></td><td>${r.tests}</td><td style="color:${r.kicked ? "var(--bad)" : "inherit"}">${r.kicked}</td></tr>`).join("")}</tbody></table>`
+    <div class="wrap" id="tb"><div class="msg w">Yuklanmoqda...</div></div>
+    <div class="top" style="margin:12px 0 0"><button class="sm ghost" id="rp1">Oldingi</button><span id="pg" style="color:var(--mute)"></span><button class="sm ghost" id="rp2">Keyingi</button></div></div>`;
+  const fetchPage = (pg, lim = PS) => sb.rpc("scoreboard", { p_q: q, p_faculty: fc, p_limit: lim, p_offset: pg * lim });
+  const draw = async () => {
+    const { data, error } = await fetchPage(page);
+    if (error) { document.getElementById("tb").innerHTML = `<div class="msg e">${esc(error.message)}</div>`; return; }
+    rows = (data || []).map(r => ({ ...r, rank: r.rnk })); total = rows[0] ? +rows[0].c : 0;
+    const pages = Math.max(1, Math.ceil(total / PS));
+    document.getElementById("cnt").textContent = `Talabalar: ${total}`;
+    document.getElementById("pg").textContent = `Sahifa ${page + 1} / ${pages}`;
+    document.getElementById("rp1").disabled = page === 0; document.getElementById("rp2").disabled = page >= pages - 1;
+    document.getElementById("tb").innerHTML = rows.length ? `<table><thead><tr><th>O‘rin</th><th>Ism-familiya</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Ball</th><th>Testlar</th><th>Chetlatish</th></tr></thead><tbody>
+      ${rows.map((r, i) => `<tr data-i="${i}" style="cursor:pointer"><td>${r.rank}</td><td><b>${esc(r.full_name)}</b></td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td><b>${r.total}</b></td><td>${r.tests}</td><td style="color:${r.kicked ? "var(--bad)" : "inherit"}">${r.kicked}</td></tr>`).join("")}</tbody></table>`
       : `<p style="color:var(--mute)">Talaba topilmadi.</p>`;
-    document.querySelectorAll("#tb tr[data-i]").forEach(tr => tr.onclick = () => showStudent(list[+tr.dataset.i], me, () => loadBack(me)));
+    document.querySelectorAll("#tb tr[data-i]").forEach(tr => tr.onclick = () => showStudent(rows[+tr.dataset.i], me, () => loadBack(me)));
   };
-  document.getElementById("q").oninput = draw; document.getElementById("fc2").onchange = draw; draw();
-  document.getElementById("csv").onclick = () => {
-    const rows = [["O‘rin","Ism-familiya","Fakultet","Guruh","Tyutor","Ball","Testlar","Chetlatish"], ...list.map(r => [r.rank, r.full_name, r.faculty, r.group_name, r.tutor_name, r.total, r.tests, r.kicked])];
-    const csv = "\ufeff" + rows.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  document.getElementById("q").oninput = e => { clearTimeout(tm); tm = setTimeout(() => { q = e.target.value.trim(); page = 0; draw(); }, 350); };
+  document.getElementById("fc2").onchange = e => { fc = e.target.value; page = 0; draw(); };
+  document.getElementById("rp1").onclick = () => { page--; draw(); };
+  document.getElementById("rp2").onclick = () => { page++; draw(); };
+  document.getElementById("csv").onclick = async e => {
+    e.target.disabled = true; const all = [];
+    for (let pg = 0; ; pg++) { const { data } = await fetchPage(pg, 500); if (!data || !data.length) break; all.push(...data); if (data.length < 500) break; }
+    e.target.disabled = false;
+    const out = [["O‘rin","Ism-familiya","Fakultet","Guruh","Tyutor","Ball","Testlar","Chetlatish"], ...all.map(r => [r.rnk, r.full_name, r.faculty, r.group_name, r.tutor_name, r.total, r.tests, r.kicked])];
+    const csv = "\ufeff" + out.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     a.download = "reyting.csv"; a.click();
   };
+  draw();
 }
 const loadBack = me => me.role === "admin" ? showAdmin(me) : showProfile(me);
 
