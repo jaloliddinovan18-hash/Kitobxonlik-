@@ -311,26 +311,31 @@ function showRules(b, p) {
   app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(b.title)}</h2></div><div class="card"><h3>Test qoidalari</h3>
     <ul style="padding-left:20px;line-height:1.7"><li>${b.pick_count} ta savol, ${b.duration_min} daqiqa. Vaqt serverda hisoblanadi.</li>
     <li>Test boshlangach boshqa oyna yoki ilovaga o‘tsangiz, test <b>avtomatik yakunlanadi</b> va qayta ishlab bo‘lmaydi.</li>
-    <li>Sahifani yopib qayta ochsangiz ham test yakunlanadi.</li><li>Har javobingiz bosilganda saqlanadi.</li></ul>
+    <li>Sahifani yopib qayta ochsangiz ham test yakunlanadi.</li><li>Har javobingiz bosilganda saqlanadi.</li><li>Test davomida kamera orqali vaqti-vaqti bilan rasm olinadi, mikrofon gap eshitilganda qisqa ovoz yozadi. Yozuvlarni faqat administrator ko‘radi.</li></ul>
+    <label style="display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px"><input type="checkbox" id="ok1" style="width:auto;margin-top:5px"><span>Kamera va mikrofon orqali nazorat qilinishimga roziman.</span></label>
     <div id="err"></div><p><button id="go2">Tushundim, boshlash</button> <button class="ghost" id="no">Orqaga</button></p></div>`;
   document.getElementById("no").onclick = route;
   document.getElementById("go2").onclick = async e => {
-    e.target.disabled = true;
+    if (!document.getElementById("ok1").checked) return msg("err", "Davom etish uchun rozilik belgisini qo‘ying.");
+    e.target.disabled = true; msg("err", "Kamera va mikrofon tekshirilmoqda. Ruxsat so‘ralsa, “Ruxsat berish” ni bosing...", "w");
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: "user" }, audio: true }); }
+    catch { e.target.disabled = false; return msg("err", "Kamera va mikrofonga ruxsat bering. Ularsiz test boshlanmaydi."); }
     const { data, error } = await sb.rpc("start_attempt", { p_book: b.id });
-    if (error) { e.target.disabled = false; return msg("err", error.message); }
-    if (data.resumed) { await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
-    showQuiz(data.id);
+    if (error) { stream.getTracks().forEach(t => t.stop()); e.target.disabled = false; return msg("err", error.message); }
+    if (data.resumed) { stream.getTracks().forEach(t => t.stop()); await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
+    showQuiz(data.id, stream);
   };
 }
 
 let QZ = null;
-async function showQuiz(id) {
+async function showQuiz(id, stream) {
   const { data, error } = await sb.rpc("get_attempt", { p_attempt: id });
   if (error) return alert(error.message);
   if (data.status !== "active") return showResult(id);
   const off = new Date(data.now).getTime() - Date.now();
-  QZ = { id, qs: data.questions, i: 0, end: new Date(data.deadline).getTime() - off, live: true, left: false };
-  renderQuiz();
+  QZ = { id, qs: data.questions, i: 0, end: new Date(data.deadline).getTime() - off, live: true, left: false, stream, trial: data.trial };
+  renderQuiz(); startProctor(QZ);
   QZ.tick = setInterval(() => { const s = Math.max(0, Math.round((QZ.end - Date.now()) / 1000)); updTm(s); if (s <= 0) endQuiz("finished"); }, 500);
   QZ.vis = () => {
     if (!QZ || !QZ.live) return;
@@ -368,7 +373,7 @@ function renderQuiz() {
 async function endQuiz(status, reason) {
   if (!QZ || !QZ.live) return;
   QZ.live = false; clearInterval(QZ.tick); document.removeEventListener("visibilitychange", QZ.vis);
-  const id = QZ.id, ans = Object.fromEntries(QZ.qs.filter(x => x.chosen != null).map(x => [x.pos, x.chosen])); QZ = null;
+  stopProctor(QZ); const id = QZ.id, ans = Object.fromEntries(QZ.qs.filter(x => x.chosen != null).map(x => [x.pos, x.chosen])); QZ = null;
   await sb.rpc("finish_attempt", { p_attempt: id, p_status: status, p_reason: reason || null, p_answers: ans });
   showResult(id, status === "kicked" ? "Test yakunlandi: " + reason + "." : "");
 }
@@ -436,8 +441,18 @@ async function showStudent(r, me, back) {
     <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(a.books?.title)}</b><br>
       <small style="color:${a.status === "kicked" ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
       ${a.status !== "active" ? `<button class="sm ghost" data-rs="${a.id}">Savollar bo‘yicha</button> ` : ""}
-      ${me.role === "admin" && a.status !== "finished" ? `<button class="sm bad" data-rt="${a.id}">Qayta ruxsat berish</button>` : ""}<span id="c${a.id}"></span></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
+      ${me.role === "admin" ? `<button class="sm ghost" data-px="${a.id}">Nazorat yozuvlari</button> ` : ""}${me.role === "admin" && a.status !== "finished" ? `<button class="sm bad" data-rt="${a.id}">Qayta ruxsat berish</button>` : ""}<span id="c${a.id}"></span><div id="p${a.id}"></div></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
   document.getElementById("bk").onclick = back;
+  app.querySelectorAll("[data-px]").forEach(b => b.onclick = async () => {
+    const c = document.getElementById("p" + b.dataset.px); c.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
+    const { data: fs } = await sb.from("proctor_files").select("*").eq("attempt_id", b.dataset.px).order("taken_at");
+    if (!fs?.length) { c.innerHTML = `<div class="msg w">Bu urinish uchun yozuv topilmadi.</div>`; return; }
+    const { data: urls } = await sb.storage.from("proctor").createSignedUrls(fs.map(f => f.path), 3600);
+    const u = Object.fromEntries((urls || []).map(x => [x.path, x.signedUrl]));
+    c.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:10px">${fs.map(f => { const t = new Date(f.taken_at).toLocaleTimeString();
+      return f.kind === "foto" ? `<div><img loading="lazy" src="${u[f.path]}" alt="" style="width:100%;border-radius:4px"><small>${t}</small></div>`
+        : `<div><audio controls preload="none" src="${u[f.path]}" style="width:100%"></audio><small>Ovoz, ${t}</small></div>`; }).join("")}</div>`;
+  });
   const rpb = document.getElementById("rpb");
   if (rpb) rpb.onclick = async () => {
     const pw = document.getElementById("rp").value.trim();
@@ -452,10 +467,60 @@ async function showStudent(r, me, back) {
     const c = document.getElementById("c" + b.dataset.rt);
     c.innerHTML = `<div class="msg w">Urinish o‘chiriladi va talaba testni qaytadan ishlay oladi. Davom etasizmi? <button class="sm ok" id="y${b.dataset.rt}">Ha</button></div>`;
     document.getElementById("y" + b.dataset.rt).onclick = async () => {
+      const { data: pf } = await sb.from("proctor_files").select("path").eq("attempt_id", b.dataset.rt);
+      if (pf?.length) await sb.storage.from("proctor").remove(pf.map(x => x.path));
       const { error } = await sb.from("attempts").delete().eq("id", b.dataset.rt);
       error ? alert(error.message) : (r.tests = Math.max(0, r.tests - 1), again());
     };
   });
+}
+
+
+/* ---------- Nazorat: kamera rasmi va ovoz bo‘laklari ---------- */
+function startProctor(Q) {
+  const st = Q.stream; if (!st) return;
+  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.srcObject = st;
+  v.style.cssText = "position:fixed;right:8px;bottom:8px;width:96px;border-radius:6px;border:2px solid #1f7a4d;z-index:9;background:#000";
+  document.body.appendChild(v); v.play().catch(() => {}); Q.vid = v;
+  const up = async (blob, kind, ext) => {
+    if (Q.trial) return;   // sinov testida yozuv saqlanmaydi
+    const path = `${Q.id}/${Date.now()}-${kind}.${ext}`;
+    const r = await sb.storage.from("proctor").upload(path, blob, { contentType: blob.type });
+    if (!r.error) await sb.from("proctor_files").insert({ attempt_id: Q.id, kind, path });
+  };
+  const shot = () => {
+    if (!v.videoWidth) return;
+    const c = document.createElement("canvas"); c.width = 320; c.height = 240;
+    c.getContext("2d").drawImage(v, 0, 0, 320, 240);
+    c.toBlob(b => b && up(b, "foto", "jpg"), "image/jpeg", 0.5);
+  };
+  setTimeout(shot, 2500); Q.shotT = setInterval(shot, 60000);
+  try {   // ovoz: faqat gap eshitilganda 8 soniyalik bo‘lak
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ac.createAnalyser(); an.fftSize = 512;
+    ac.createMediaStreamSource(new MediaStream(st.getAudioTracks())).connect(an); Q.ac = ac;
+    const buf = new Uint8Array(an.fftSize); let loud = 0, rec = false, last = 0;
+    Q.vadT = setInterval(() => {
+      an.getByteTimeDomainData(buf);
+      let m = 0; for (const x of buf) m = Math.max(m, Math.abs(x - 128));
+      loud = m > 12 ? loud + 1 : 0;
+      if (loud >= 4 && !rec && Date.now() - last > 15000 && window.MediaRecorder) {
+        rec = true;
+        const mime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t));
+        const mr = new MediaRecorder(new MediaStream(st.getAudioTracks()), mime ? { mimeType: mime, audioBitsPerSecond: 16000 } : {});
+        const ch = []; mr.ondataavailable = e => e.data.size && ch.push(e.data);
+        mr.onstop = () => { rec = false; last = Date.now(); up(new Blob(ch, { type: mr.mimeType }), "ovoz", mr.mimeType.includes("mp4") ? "m4a" : "webm"); };
+        mr.start(); setTimeout(() => mr.state !== "inactive" && mr.stop(), 8000);
+      }
+    }, 100);
+  } catch (e) {}
+}
+function stopProctor(Q) {
+  if (!Q) return;
+  clearInterval(Q.shotT); clearInterval(Q.vadT);
+  if (Q.ac) Q.ac.close().catch(() => {});
+  if (Q.vid) Q.vid.remove();
+  if (Q.stream) Q.stream.getTracks().forEach(t => t.stop());
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
