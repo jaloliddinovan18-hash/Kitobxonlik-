@@ -187,7 +187,7 @@ async function showAdmin(me) {
     <div class="wrap">${list.length ? `<table><thead><tr><th>Ism-familiya</th><th>Rol</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Login</th><th>Holat</th><th></th></tr></thead><tbody>
     ${list.map(r => `<tr><td>${esc(r.full_name)}</td><td>${ROLES[r.role]}</td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td>${esc(r.login)}</td>
       <td class="st ${r.status}">${STATUS[r.status]}</td>
-      <td style="white-space:nowrap">${r.status !== "approved" ? `<button class="sm ok" data-a="approved" data-id="${r.id}">Tasdiqlash</button> ` : ""}${r.status !== "rejected" ? `<button class="sm bad" data-a="rejected" data-id="${r.id}">Rad etish</button>` : ""}</td></tr>`).join("")}
+      <td style="white-space:nowrap">${r.role !== "admin" ? `<button class="sm ghost" data-ed="${r.id}">Tahrirlash</button> ` : ""}${r.status !== "approved" ? `<button class="sm ok" data-a="approved" data-id="${r.id}">Tasdiqlash</button> ` : ""}${r.status !== "rejected" ? `<button class="sm bad" data-a="rejected" data-id="${r.id}">Rad etish</button>` : ""}</td></tr>`).join("")}
     </tbody></table>` : `<p style="color:var(--mute)">Bu bo‘limda hozircha hech kim yo‘q.</p>`}</div>
     <div class="top" style="margin:12px 0 0"><button class="sm ghost" id="pp" ${appPage ? "" : "disabled"}>Oldingi</button><span style="color:var(--mute)">Sahifa ${appPage + 1} / ${pages}</span><button class="sm ghost" id="pn" ${appPage < pages - 1 ? "" : "disabled"}>Keyingi</button></div></div>
   <div class="card" style="max-width:460px"><h3>Admin login va parolini o‘zgartirish</h3>
@@ -200,6 +200,7 @@ async function showAdmin(me) {
   document.getElementById("aqb").onclick = doQ; document.getElementById("aq").onkeydown = e => e.key === "Enter" && doQ();
   document.getElementById("pp").onclick = () => { appPage--; showAdmin(me); };
   document.getElementById("pn").onclick = () => { appPage++; showAdmin(me); };
+  app.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => showEdit(list.find(x => x.id === b.dataset.ed), me));
   const bk1 = document.getElementById("bk1");
   if (bk1) bk1.onclick = () => {
     document.getElementById("bulk").innerHTML = `<div class="msg w">${total} ta arizani tasdiqlaysizmi? (Qidiruv bo‘yicha barchasi tasdiqlanadi.) <button class="sm ok" id="by">Ha, tasdiqlash</button> <button class="sm ghost" id="bn">Yo‘q</button></div>`;
@@ -557,6 +558,43 @@ function stopProctor(Q) {
   if (Q.ac) Q.ac.close().catch(() => {});
   if (Q.vid) Q.vid.remove();
   if (Q.stream) Q.stream.getTracks().forEach(t => t.stop());
+}
+
+
+/* ---------- Admin: foydalanuvchini tahrirlash va o‘chirish ---------- */
+function showEdit(r, me) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Tahrirlash</h2><button class="ghost" id="bk">Orqaga</button></div>
+  <div class="card" style="max-width:520px"><dl><dt>Login</dt><dd>${esc(r.login)}</dd><dt>Holat</dt><dd>${STATUS[r.status]}</dd></dl>
+    <label for="e_fn">Ism-familiya</label><input id="e_fn" value="${esc(r.full_name)}">
+    <label for="e_role">Rol</label><select id="e_role">${Object.entries(ROLES).filter(([k]) => k !== "admin").map(([k, v]) => `<option value="${k}" ${k === r.role ? "selected" : ""}>${v}</option>`).join("")}</select>
+    <label for="e_fc">Fakultet</label><select id="e_fc">${FACULTIES.map(f => `<option ${f === r.faculty ? "selected" : ""}>${esc(f)}</option>`).join("")}</select>
+    <label for="e_gr">Guruh (tyutor uchun: guruhlari, vergul bilan)</label><input id="e_gr" value="${esc(r.group_name)}">
+    <label for="e_tu">Tyutor (talaba uchun)</label><input id="e_tu" value="${esc(r.tutor_name)}">
+    <div id="emsg"></div><p><button id="e_sv">Saqlash</button></p></div>
+  <div class="card" style="max-width:520px"><h3>Akkauntni o‘chirish</h3>
+    <p style="color:var(--mute);margin-top:0">Akkaunt, natijalari va nazorat yozuvlari butunlay o‘chadi. Qaytarib bo‘lmaydi. Vaqtincha to‘xtatish uchun "Rad etish" tugmasidan foydalaning.</p>
+    <div id="dmsg"></div><button class="bad" id="e_del">O‘chirish</button></div>`;
+  const back = () => showAdmin(me);
+  document.getElementById("bk").onclick = back;
+  document.getElementById("e_sv").onclick = async e => {
+    const role = val("e_role"), d = { full_name: val("e_fn"), role, faculty: val("e_fc"),
+      group_name: role === "talaba" || role === "tyutor" ? val("e_gr") || null : null, tutor_name: role === "talaba" ? val("e_tu") || null : null };
+    if (!d.full_name) return msg("emsg", "Ism-familiya bo‘sh bo‘lmasin.");
+    e.target.disabled = true;
+    const { error } = await sb.from("profiles").update(d).eq("id", r.id);
+    e.target.disabled = false;
+    error ? msg("emsg", "Xatolik: " + error.message) : msg("emsg", "Saqlandi.", "s");
+  };
+  document.getElementById("e_del").onclick = () => {
+    document.getElementById("dmsg").innerHTML = `<div class="msg w">${esc(r.full_name)} akkaunti o‘chiriladi. Aniq davom etasizmi? <button class="sm bad" id="e_yes">Ha, o‘chirish</button></div>`;
+    document.getElementById("e_yes").onclick = async e => {
+      e.target.disabled = true;
+      const { data: pf } = await sb.from("proctor_files").select("path, attempts!inner(user_id)").eq("attempts.user_id", r.id);
+      for (let i = 0; pf && i < pf.length; i += 100) await sb.storage.from("proctor").remove(pf.slice(i, i + 100).map(x => x.path));
+      const { error } = await sb.rpc("admin_delete_user", { p_user: r.id });
+      error ? (e.target.disabled = false, msg("dmsg", "Xatolik: " + error.message)) : back();
+    };
+  };
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
