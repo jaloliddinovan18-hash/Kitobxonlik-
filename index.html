@@ -79,18 +79,19 @@ function showAuth(tab = "in", note = "") {
     <div class="tabs"><button class="${tab==="in"?"":"ghost"}" id="tIn">Kirish</button><button class="${tab==="up"?"":"ghost"}" id="tUp">Ro‘yxatdan o‘tish</button></div>
     <div id="note">${note}</div>
     ${tab === "in" ? `
-      <label for="lg">HEMIS login</label><input id="lg" autocomplete="username">
-      <label for="pw">Parol (JSHSHIR)</label><input id="pw" type="password" autocomplete="current-password">
+      <label for="lg">Login</label><input id="lg" autocomplete="username">
+      <label for="pw">Parol</label><input id="pw" type="password" autocomplete="current-password">
       <div id="err"></div><p><button id="go" style="width:100%">Kirish</button></p>` : `
       <label for="role">Rolingiz</label>
       <select id="role">${Object.entries(ROLES).filter(([k])=>k!=="admin").map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select>
       <label for="fn">Ism-familiya</label><input id="fn" autocomplete="name">
       <label for="fc">Fakultet</label><select id="fc">${FACULTIES.map(f=>`<option>${f}</option>`).join("")}</select>
       <div id="stu"><label for="gr" id="grl">Guruh</label><input id="gr"><div id="tuw"><label for="tu">Tyutoringiz (ism-familiyasi)</label><input id="tu"></div></div>
-      <label for="lg">HEMIS login</label><input id="lg" autocomplete="username">
-      <label for="pw">Passport JSHSHIR raqami (14 raqam, parol bo‘ladi)</label><input id="pw" type="password" inputmode="numeric" maxlength="14">
+      <label for="lg">Login (o‘zingiz o‘ylab toping)</label><input id="lg" autocomplete="username" placeholder="kichik lotin harflari va raqamlar, masalan: ali2005">
+      <label for="pw">Parol (kamida 6 belgi)</label><input id="pw" type="password" autocomplete="new-password">
+      <label for="pw2">Parolni takrorlang</label><input id="pw2" type="password" autocomplete="new-password">
       <div id="err"></div><p><button id="go" style="width:100%">Ariza yuborish</button></p>
-      <p style="font-size:13px;color:var(--mute)">Arizangiz administrator tasdiqlagandan keyin kirish mumkin bo‘ladi.</p>`}
+      <p style="font-size:13px;color:var(--mute)">Loginingiz va parolingizni eslab qoling. Arizangiz administrator tasdiqlagandan keyin kirish mumkin bo‘ladi.</p>`}
   </div>`;
   document.getElementById("tIn").onclick = () => showAuth("in");
   document.getElementById("tUp").onclick = () => showAuth("up");
@@ -118,19 +119,20 @@ async function doLogin(e) {
 
 async function doRegister(e) {
   const b = e.target, role = val("role"), login = val("lg").toLowerCase(), pw = val("pw");
-  const d = { role, full_name: val("fn"), faculty: val("fc"), jshshir: pw,
+  const d = { role, full_name: val("fn"), faculty: val("fc"),
               group_name: role === "talaba" || role === "tyutor" ? val("gr") : null, tutor_name: role === "talaba" ? val("tu") : null };
   if (!d.full_name) return msg("err", "Ism-familiyangizni kiriting.");
   if (role === "talaba" && (!d.group_name || !d.tutor_name)) return msg("err", "Guruh va tyutoringizni kiriting.");
   if (role === "tyutor" && !d.group_name) return msg("err", "Guruhlaringizni kiriting.");
   if (!validLogin(login)) return msg("err", "Login faqat lotin harflari, raqam, nuqta, tire yoki pastki chiziqdan iborat bo‘lsin (kamida 3 belgi).");
-  if (!/^\d{14}$/.test(pw)) return msg("err", "JSHSHIR 14 ta raqamdan iborat bo‘lishi kerak.");
+  if (pw.length < 6) return msg("err", "Parol kamida 6 belgidan iborat bo‘lsin.");
+  if (pw !== document.getElementById("pw2").value.trim()) return msg("err", "Parollar bir xil emas.");
   b.disabled = true;
   const { error } = await sb.auth.signUp({ email: login + DOMAIN, password: pw, options: { data: d } });
   if (!error) await sb.auth.signOut();
   b.disabled = false;
   if (error) return msg("err", /registered|exists/i.test(error.message) ? "Bu login allaqachon ro‘yxatdan o‘tgan." : "Xatolik: " + error.message);
-  showAuth("in", `<div class="msg s">Arizangiz yuborildi. Administrator tasdiqlagach, shu login va JSHSHIR bilan kira olasiz.</div>`);
+  showAuth("in", `<div class="msg s">Arizangiz yuborildi. Administrator tasdiqlagach, o‘zingiz tanlagan login va parol bilan kira olasiz.</div>`);
 }
 
 /* ---------- Yo'naltirish ---------- */
@@ -156,7 +158,7 @@ function showProfile(p) {
   <div class="card"><h3>Sizning ma’lumotlaringiz</h3><dl>
     <dt>Rol</dt><dd>${ROLES[p.role]}</dd><dt>Fakultet</dt><dd>${esc(p.faculty)}</dd>
     ${p.role === "talaba" ? `<dt>Guruh</dt><dd>${esc(p.group_name)}</dd><dt>Tyutor</dt><dd>${esc(p.tutor_name)}</dd>` : ""}
-    <dt>HEMIS login</dt><dd>${esc(p.login)}</dd></dl></div>
+    <dt>Login</dt><dd>${esc(p.login)}</dd></dl></div>
   <div id="tests"></div>`;
   bindOut(); loadTests(p);
 }
@@ -175,8 +177,8 @@ async function showAdmin(me) {
   <div class="card"><div class="chips">
     ${[["pending","Kutayotganlar",n("pending")],["approved","Tasdiqlanganlar",n("approved")],["rejected","Rad etilganlar",n("rejected")],["all","Hammasi",rows.length]]
       .map(([k,t,c]) => `<button data-f="${k}" class="${filter===k?"on":""}">${t} (${c})</button>`).join("")}</div>
-    <div class="wrap">${list.length ? `<table><thead><tr><th>Ism-familiya</th><th>Rol</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Login</th><th>JSHSHIR</th><th>Holat</th><th></th></tr></thead><tbody>
-    ${list.map(r => `<tr><td>${esc(r.full_name)}</td><td>${ROLES[r.role]}</td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td>${esc(r.login)}</td><td>${esc(r.jshshir)}</td>
+    <div class="wrap">${list.length ? `<table><thead><tr><th>Ism-familiya</th><th>Rol</th><th>Fakultet</th><th>Guruh</th><th>Tyutor</th><th>Login</th><th>Holat</th><th></th></tr></thead><tbody>
+    ${list.map(r => `<tr><td>${esc(r.full_name)}</td><td>${ROLES[r.role]}</td><td>${esc(r.faculty)}</td><td>${esc(r.group_name)}</td><td>${esc(r.tutor_name)}</td><td>${esc(r.login)}</td>
       <td class="st ${r.status}">${STATUS[r.status]}</td>
       <td style="white-space:nowrap">${r.status !== "approved" ? `<button class="sm ok" data-a="approved" data-id="${r.id}">Tasdiqlash</button> ` : ""}${r.status !== "rejected" ? `<button class="sm bad" data-a="rejected" data-id="${r.id}">Rad etish</button>` : ""}</td></tr>`).join("")}
     </tbody></table>` : `<p style="color:var(--mute)">Bu bo‘limda hozircha hech kim yo‘q.</p>`}</div></div>
@@ -429,12 +431,22 @@ async function showStudent(r, me, back) {
   app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(r.full_name)}</h2><button class="ghost" id="bk">Orqaga</button></div>
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
   <div class="card"><dl><dt>Fakultet</dt><dd>${esc(r.faculty)}</dd><dt>Guruh</dt><dd>${esc(r.group_name)}</dd><dt>Tyutor</dt><dd>${esc(r.tutor_name)}</dd><dt>Jami ball</dt><dd><b>${r.total}</b> / 20 (o‘rin: ${r.rank})</dd></dl></div>
+  ${me.role === "admin" ? `<div class="card"><h3>Parolni yangilash</h3><label for="rp">Yangi parol (kamida 6 belgi)</label><input id="rp" autocomplete="off"><div id="rpm"></div><p><button class="sm" id="rpb">Parolni o‘rnatish</button></p></div>` : ""}
   <div class="card"><h3>Topshirilgan testlar</h3><div id="ml"></div>${(ats || []).length ? (ats || []).map(a => `
     <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(a.books?.title)}</b><br>
       <small style="color:${a.status === "kicked" ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
       ${a.status !== "active" ? `<button class="sm ghost" data-rs="${a.id}">Savollar bo‘yicha</button> ` : ""}
       ${me.role === "admin" && a.status !== "finished" ? `<button class="sm bad" data-rt="${a.id}">Qayta ruxsat berish</button>` : ""}<span id="c${a.id}"></span></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
   document.getElementById("bk").onclick = back;
+  const rpb = document.getElementById("rpb");
+  if (rpb) rpb.onclick = async () => {
+    const pw = document.getElementById("rp").value.trim();
+    if (pw.length < 6) return msg("rpm", "Parol kamida 6 belgidan iborat bo‘lsin.");
+    rpb.disabled = true;
+    const { error } = await sb.rpc("admin_set_password", { p_user: r.user_id, p_password: pw });
+    rpb.disabled = false;
+    error ? msg("rpm", error.message) : (msg("rpm", "Parol yangilandi. Talabaga yangi parolni yetkazing.", "s"), document.getElementById("rp").value = "");
+  };
   app.querySelectorAll("[data-rs]").forEach(b => b.onclick = () => showResult(b.dataset.rs, "", again));
   app.querySelectorAll("[data-rt]").forEach(b => b.onclick = () => {
     const c = document.getElementById("c" + b.dataset.rt);
