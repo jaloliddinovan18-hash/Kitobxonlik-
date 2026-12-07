@@ -168,6 +168,7 @@ let filter = "pending", rows = [], adminTab = "apps", curBook = null, appQ = "",
 async function showAdmin(me) {
   if (adminTab === "books") return showBooks(me);
   if (adminTab === "report") return showReportTab(me);
+  if (adminTab === "sys") return showSys(me);
   const PS = 50, esq = appQ.replace(/[,()%*\\]/g, " ").trim();
   const addQ = q => esq ? q.or(`full_name.ilike.%${esq}%,login.ilike.%${esq}%,group_name.ilike.%${esq}%,tutor_name.ilike.%${esq}%`) : q;
   const cnt = st => { let q = sb.from("profiles").select("id", { count: "exact", head: true }).neq("id", me.id); if (appRole) q = q.eq("role", appRole); return st ? q.eq("status", st) : q; };
@@ -239,7 +240,7 @@ async function showAdmin(me) {
 
 /* ---------- Kitoblar va savollar ---------- */
 const MONTHS = ["Sinov testi (hisobga kirmaydi)","Yanvar","Fevral","Mart","Aprel","May"];
-const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button><button data-t="report" class="${adminTab==="report"?"on":""}">Natijalar</button></div>`;
+const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button><button data-t="report" class="${adminTab==="report"?"on":""}">Natijalar</button><button data-t="sys" class="${adminTab==="sys"?"on":""}">Tizim</button></div>`;
 const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
 
 async function showBooks(me) {
@@ -609,6 +610,62 @@ function showEdit(r, me) {
       error ? (e.target.disabled = false, msg("dmsg", "Xatolik: " + error.message)) : back();
     };
   };
+}
+
+
+/* ---------- Tizim: xotira ko‘rsatkichi va zaxira nusxa (faqat o‘qish) ---------- */
+const SYS_TABLES = ["profiles", "books", "questions", "attempts", "attempt_questions", "proctor_files", "written_questions", "attempt_written"];
+const mb = b => (b / 1048576).toFixed(1) + " MB";
+const usageBar = (name, used, limit) => {
+  const p = used / limit * 100;
+  const col = p >= 95 ? "var(--bad)" : p >= 85 ? "#d9822b" : p >= 70 ? "var(--warn)" : "var(--ok)";
+  const note = p >= 95 ? "Juda xavfli: limitga yaqin!" : p >= 85 ? "Diqqat: 85% dan oshdi." : p >= 70 ? "Ogohlantirish: 70% dan oshdi." : "Me’yorda.";
+  return `<div style="margin:14px 0"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>${name}</b><span>${mb(used)} / ${mb(limit)} (${p.toFixed(1)}%)</span></div>
+    <div style="background:#e8ecf3;border-radius:4px;height:12px;overflow:hidden;margin:6px 0"><div style="width:${Math.min(100, p)}%;height:100%;background:${col}"></div></div><small style="color:${col}">${note}</small></div>`;
+};
+async function exportTable(t) {
+  const out = [];
+  for (let i = 0; ; i += 1000) {
+    let q = sb.from(t).select("*").range(i, i + 999);
+    q = t === "attempt_questions" || t === "attempt_written" ? q.order("attempt_id").order("pos") : q.order("id");
+    const { data, error } = await q;
+    if (error) return null;             // jadval bazada yo‘q bo‘lishi mumkin
+    out.push(...data);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+const saveJson = (name, obj) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" }));
+  a.download = name; a.click();
+};
+async function showSys(me) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
+  <div class="card"><h3>Xotira (bepul tarif chegarasi)</h3><div id="usage"><div class="msg w">Yuklanmoqda...</div></div>
+    <p style="font-size:13px;color:var(--mute);margin-bottom:0">Baza hajmi Supabase hisobidan biroz farq qilishi mumkin. Egress (trafik) va oylik foydalanuvchilar soni bu yerda ko‘rinmaydi: ularni Supabase Dashboard’da kuzating.</p></div>
+  <div class="card"><h3>Zaxira nusxa (eksport)</h3>
+    <p style="color:var(--mute);margin-top:0">Muhim o‘zgarishdan va har testdan oldin yuklab oling. Fayllarda shaxsiy ma’lumotlar bor, xavfsiz joyda saqlang.</p>
+    <p><button id="exall">Hammasini yuklab olish (bitta fayl)</button></p>
+    <div class="chips" id="extb">${SYS_TABLES.map(t => `<button data-x="${t}">${t}</button>`).join("")}</div>
+    <div id="xp" style="margin-top:8px"></div>
+    <p style="font-size:13px;color:var(--mute);margin-bottom:0">Eksportga <b>kirish ma’lumotlari (login va parol) kirmaydi</b>: ular Supabase’ning o‘z zaxirasida saqlanadi. Fayl faqat ma’lumotni saqlaydi; tiklash alohida, ehtiyotkor bajariladi.</p></div>`;
+  bindOut(); bindTabs(me);
+  const { data, error } = await sb.rpc("admin_usage");
+  const u = data || {};
+  document.getElementById("usage").innerHTML = error ? `<div class="msg e">${esc(error.message)}. 1-bosqich SQL i (bosqich1-tizim.sql) ishga tushirilganmi?</div>`
+    : usageBar("Baza (database)", +u.db_bytes || 0, 500 * 1048576) + usageBar("Fayllar (storage)", +u.storage_bytes || 0, 1024 * 1048576) +
+      `<p style="margin:0;color:var(--mute);font-size:14px">Qatorlar (taxminiy): ${Object.entries(u.rows || {}).filter(([k]) => SYS_TABLES.includes(k)).map(([k, v]) => `${k}: ${v}`).join(", ") || "-"}</p>`;
+  const xp = document.getElementById("xp"), day = new Date().toISOString().slice(0, 10);
+  const run = async (list, file) => {
+    const res = {};
+    for (const t of list) { xp.innerHTML = `<div class="msg w">Yuklanmoqda: ${t}...</div>`; res[t] = await exportTable(t); }
+    saveJson(file, list.length === 1 ? res[list[0]] : { sana: day, jadvallar: res });
+    const miss = list.filter(t => res[t] === null);
+    xp.innerHTML = `<div class="msg s">Tayyor: ${list.filter(t => res[t]).map(t => `${t} (${res[t].length})`).join(", ")}.${miss.length ? " Bazada yo‘q jadvallar o‘tkazib yuborildi: " + miss.join(", ") + "." : ""}</div>`;
+  };
+  document.getElementById("exall").onclick = async e => { e.target.disabled = true; await run(SYS_TABLES, `zaxira-${day}.json`); e.target.disabled = false; };
+  document.querySelectorAll("#extb [data-x]").forEach(b => b.onclick = () => run([b.dataset.x], `${b.dataset.x}-${day}.json`));
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
