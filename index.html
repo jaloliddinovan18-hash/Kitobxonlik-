@@ -318,7 +318,7 @@ async function handleDocx(file, book, me) {
 
 
 /* ---------- Talaba: testlar ---------- */
-const ST = { finished: "Yakunlangan", kicked: "Chetlatilgan", active: "Davom etmoqda" };
+const ST = { finished: "Yakunlangan", kicked: "Chetlatilgan", disqualified: "Chetlatilgan (DISQUALIFIED)", active: "Davom etmoqda" };
 const fmt = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
 
 async function loadTests(p) {
@@ -360,7 +360,7 @@ async function loadTests(p) {
   box.querySelectorAll("[data-rs]").forEach(x => x.onclick = () => showResult(x.dataset.rs));
 }
 
-const PROCTOR_CAMERA = true;   // kamera/mikrofon (4-bosqichda olib tashlanadi)
+const PROCTOR_CAMERA = false;   // kamera/mikrofon nazorati hozircha o‘chirilgan (kod saqlangan)
 
 // Test oldidan tizim tekshiruvi: internet, server bilan aloqa, sessiya
 async function preflight() {
@@ -421,7 +421,7 @@ async function showRules(b, p) {
     if (acc.error) { stop(); e.target.disabled = false; return msg("err", acc.error.message); }
     const { data, error } = await sb.rpc("start_attempt", { p_book: b.id });
     if (error) { stop(); e.target.disabled = false; return msg("err", error.message); }
-    if (data.resumed) { stop(); await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
+    if (data.resumed) { stop(); const rv = await sb.rpc("report_violation", { p_attempt: data.id, p_type: "page_reopened" }); return showResult(data.id, rv.data && rv.data.status === "disqualified" ? "Test sahifasi qayta ochilgani uchun chetlatildingiz." : ""); }
     showQuiz(data.id, stream);
   };
 }
@@ -435,18 +435,20 @@ async function showQuiz(id, stream) {
   QZ = { id, qs: data.questions, i: 0, end: new Date(data.deadline).getTime() - off, live: true, left: false, stream, trial: data.trial };
   renderQuiz(); startProctor(QZ);
   QZ.tick = setInterval(() => { const s = Math.max(0, Math.round((QZ.end - Date.now()) / 1000)); updTm(s); if (s <= 0) endQuiz("finished"); }, 500);
-  QZ.vis = () => {
-    if (!QZ || !QZ.live) return;
-    if (document.visibilityState === "hidden") { QZ.left = true; endQuiz("kicked", "Boshqa oyna yoki ilovaga o‘tildi"); }
-    else if (QZ.left) endQuiz("kicked", "Boshqa oyna yoki ilovaga o‘tildi");
-  };
+  refreshTok(QZ);
+  QZ.vis = () => { if (document.visibilityState === "hidden") violate(QZ && QZ.closing ? "page_closed" : "tab_hidden"); };
   document.addEventListener("visibilitychange", QZ.vis);
-  // Boshqa oyna ochilsa (bo‘lingan ekran, qalqib chiquvchi oyna, ikkinchi ekran): fokus ketsa ~1,5 soniyada chetlatiladi
+  // Boshqa oyna ochilsa (bo‘lingan ekran, qalqib chiquvchi oyna, ikkinchi ekran): fokus ~1,5 soniya yo‘qolsa
   QZ.focT = setInterval(() => {
     if (!QZ || !QZ.live) return;
-    if (!document.hasFocus()) { QZ.nf = (QZ.nf || 0) + 1; if (QZ.nf >= 2) endQuiz("kicked", "Test oynasi fokusdan chiqdi (boshqa oyna ochildi)"); }
-    else QZ.nf = 0;
+    if (!document.hasFocus()) { QZ.nf = (QZ.nf || 0) + 1; if (QZ.nf >= 2) violate("window_blur"); } else QZ.nf = 0;
   }, 700);
+  // Aloqa signali: server aloqa uzilishini o‘zi aniqlaydi
+  QZ.hbT = setInterval(heartbeat, 15000); heartbeat();
+  QZ.offF = () => { if (QZ && QZ.live && !QZ.offT) QZ.offT = setTimeout(() => violate("offline"), 45000); };
+  QZ.onF = () => { if (QZ) { clearTimeout(QZ.offT); QZ.offT = null; } };
+  window.addEventListener("offline", QZ.offF); window.addEventListener("online", QZ.onF);
+  if (navigator.onLine === false) QZ.offF();
 }
 const updTm = s => { const t = document.getElementById("tm"); if (t) t.textContent = fmt(s); };
 
@@ -474,24 +476,75 @@ function renderQuiz() {
   };
 }
 
-async function endQuiz(status, reason) {
-  if (!QZ || !QZ.live) return;
-  QZ.live = false; clearInterval(QZ.tick); clearInterval(QZ.focT); document.removeEventListener("visibilitychange", QZ.vis);
-  stopProctor(QZ); const id = QZ.id, ans = Object.fromEntries(QZ.qs.filter(x => x.chosen != null).map(x => [x.pos, x.chosen])); QZ = null;
-  await sb.rpc("finish_attempt", { p_attempt: id, p_status: status, p_reason: reason || null, p_answers: ans });
-  showResult(id, status === "kicked" ? "Test yakunlandi: " + reason + "." : "");
+const VIOL = { tab_hidden: "Boshqa tab yoki ilovaga o‘tildi", window_blur: "Test oynasi fokusdan chiqdi (boshqa oyna ochildi)", offline: "Internet aloqasi uzildi", page_closed: "Test sahifasi yopildi", session_lost: "Test sessiyasi uzildi" };
+const stopTimers = Q => {
+  clearInterval(Q.tick); clearInterval(Q.focT); clearInterval(Q.hbT); clearTimeout(Q.offT);
+  document.removeEventListener("visibilitychange", Q.vis); window.removeEventListener("offline", Q.offF); window.removeEventListener("online", Q.onF);
+};
+const refreshTok = Q => sb.auth.getSession().then(r => { Q.tok = r.data.session && r.data.session.access_token; }).catch(() => {});
+
+function showDQ(reason) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Test yakunlandi</h2><button class="ghost" id="bk">Orqaga</button></div>
+  <div class="card"><div class="msg e" style="margin:0 0 12px">${esc(reason)}</div><p style="font-size:20px;margin:0">Ball: <b>0</b></p>
+  <p style="color:var(--mute);margin-bottom:0">Qoida buzilgani uchun test chetlatish bilan yakunlandi (DISQUALIFIED). Hodisaning sababi va vaqti qayd etildi. Testni qayta boshlab bo‘lmaydi.</p></div>`;
+  document.getElementById("bk").onclick = route;
+}
+function showInfo(title, text) {
+  app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(title)}</h2><button class="ghost" id="bk">Orqaga</button></div><div class="card"><p style="margin:0">${esc(text)}</p></div>`;
+  document.getElementById("bk").onclick = route;
 }
 
-async function showResult(id, note = "", back = route) {
+// Hodisani serverga yuborish: sahifa yopilayotganda ham ketishi uchun keepalive; aloqa bo‘lmasa, qaytganda yuboriladi
+function reportViolation(Q, type) {
+  const body = JSON.stringify({ p_attempt: Q.id, p_type: type, p_client: new Date().toISOString() });
+  const pend = () => { window.__pendV = { id: Q.id, type }; };
+  fetch(SUPABASE_URL + "/rest/v1/rpc/report_violation", { method: "POST", keepalive: true, body,
+    headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY, Authorization: "Bearer " + (Q.tok || SUPABASE_KEY) } })
+    .then(r => { if (!r.ok) pend(); }).catch(pend);
+}
+window.addEventListener("online", () => { const v = window.__pendV; if (v && sb) { window.__pendV = null; sb.rpc("report_violation", { p_attempt: v.id, p_type: v.type }).then(() => {}); } });
+window.addEventListener("beforeunload", () => { if (QZ && QZ.live) QZ.closing = true; });
+window.addEventListener("pagehide", () => violate("page_closed"));
+if (sb) sb.auth.onAuthStateChange(ev => { if (ev === "SIGNED_OUT") violate("session_lost"); });
+
+// Ishonchli aniqlangan qoida buzilishi: ogohlantirishsiz chetlatish, 0 ball
+function violate(type) {
+  if (!QZ || !QZ.live) return;
+  const Q = QZ; Q.live = false; stopTimers(Q); stopProctor(Q); QZ = null;
+  reportViolation(Q, type);
+  showDQ(VIOL[type] || "Qoida buzildi");
+}
+async function heartbeat() {
+  const Q = QZ; if (!Q || !Q.live) return;
+  const { data, error } = await sb.rpc("heartbeat", { p_attempt: Q.id });
+  if (QZ !== Q || !Q.live) return;
+  if (error) { if (/jwt|token|authenticated|session/i.test(error.message || "")) violate("session_lost"); return; }
+  refreshTok(Q);
+  if (data && data.status && data.status !== "active") {   // server o‘zi yakunlagan (masalan, aloqa uzilgan)
+    Q.live = false; stopTimers(Q); stopProctor(Q); QZ = null;
+    showResult(Q.id, data.status === "disqualified" ? "Server bilan aloqa uzilgani sababli test chetlatish bilan yakunlandi." : "");
+  }
+}
+
+async function endQuiz() {   // oddiy yakunlash (vaqt tugadi yoki talaba yakunladi)
+  if (!QZ || !QZ.live) return;
+  const Q = QZ; Q.live = false; stopTimers(Q); stopProctor(Q); QZ = null;
+  const ans = Object.fromEntries(Q.qs.filter(x => x.chosen != null).map(x => [x.pos, x.chosen]));
+  const { error } = await sb.rpc("finish_attempt", { p_attempt: Q.id, p_answers: ans });
+  if (error) return showInfo("Natijani yuborib bo‘lmadi", "Aloqa muammosi: " + error.message + ". Natija server tomonidan qayta tekshiriladi; keyinroq “Natijalarim” bo‘limini oching.");
+  showResult(Q.id, "");
+}
+
+async function showResult(id, note = "", back = route, full = false) {
   const { data, error } = await sb.rpc("get_result", { p_attempt: id });
   if (error) return alert(error.message);
   app.innerHTML = `<div class="top"><h2 style="margin:0">Natija</h2><button class="ghost" id="bk">Orqaga</button></div>
   ${note ? `<div class="msg e" style="margin-top:0;margin-bottom:14px">${esc(note)}</div>` : ""}
   <div class="card"><p style="font-size:20px;margin:0">Ball: <b>${data.score}</b> (to‘g‘ri: ${data.correct} / ${data.total})</p>
     <p style="color:var(--mute);margin-bottom:0">Holat: ${ST[data.status]}${data.trial ? ". Sinov testi hisobga kirmaydi." : ""}</p></div>
-  <div class="card"><h3>Savollar bo‘yicha</h3>${data.items.map(it => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${it.pos}.</b> ${esc(it.q)}<br>
+  ${(["kicked", "disqualified"].includes(data.status) && !full) ? "" : `<div class="card"><h3>Savollar bo‘yicha</h3>${data.items.map(it => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${it.pos}.</b> ${esc(it.q)}<br>
     ${it.chosen == null ? `<span style="color:var(--warn)">Javob berilmagan</span>` : it.ok ? `<span style="color:var(--ok)">To‘g‘ri javob berilgan</span>` : `<span style="color:var(--bad)">Noto‘g‘ri javob berilgan</span>`}
-    ${it.correct != null ? `<br><span style="color:var(--mute)">To‘g‘ri javob: ${esc(it.options[it.correct])}</span>` : ""}</div>`).join("")}</div>`;
+    ${it.correct != null ? `<br><span style="color:var(--mute)">To‘g‘ri javob: ${esc(it.options[it.correct])}</span>` : ""}</div>`).join("")}</div>`}`;
   document.getElementById("bk").onclick = back;
 }
 
@@ -552,9 +605,9 @@ async function showStudent(r, me, back) {
   ${me.role === "admin" ? `<div class="card"><h3>Parolni yangilash</h3><label for="rp">Yangi parol (kamida 6 belgi)</label><input id="rp" autocomplete="off"><div id="rpm"></div><p><button class="sm" id="rpb">Parolni o‘rnatish</button></p></div>` : ""}
   <div class="card"><h3>Topshirilgan testlar</h3><div id="ml"></div>${(ats || []).length ? (ats || []).map(a => `
     <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(a.books?.title)}</b><br>
-      <small style="color:${a.status === "kicked" ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
+      <small style="color:${["kicked", "disqualified"].includes(a.status) ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
       ${a.status !== "active" ? `<button class="sm ghost" data-rs="${a.id}">Savollar bo‘yicha</button> ` : ""}
-      ${me.role === "admin" ? `<button class="sm ghost" data-px="${a.id}">Nazorat yozuvlari</button> ` : ""}${me.role === "admin" && a.status !== "finished" ? `<button class="sm bad" data-rt="${a.id}">Qayta ruxsat berish</button>` : ""}<span id="c${a.id}"></span><div id="p${a.id}"></div></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
+      ${me.role === "admin" ? `<button class="sm ghost" data-px="${a.id}">Nazorat yozuvlari</button> ` : ""}${["kicked", "disqualified"].includes(a.status) ? `<button class="sm ghost" data-ev="${a.id}">Hodisalar</button>` : ""}<div id="e${a.id}"></div><div id="p${a.id}"></div></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
   document.getElementById("bk").onclick = back;
   app.querySelectorAll("[data-px]").forEach(b => b.onclick = async () => {
     const c = document.getElementById("p" + b.dataset.px); c.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
@@ -575,19 +628,14 @@ async function showStudent(r, me, back) {
     rpb.disabled = false;
     error ? msg("rpm", error.message) : (msg("rpm", "Parol yangilandi. Talabaga yangi parolni yetkazing.", "s"), document.getElementById("rp").value = "");
   };
-  app.querySelectorAll("[data-rs]").forEach(b => b.onclick = () => showResult(b.dataset.rs, "", again));
-  app.querySelectorAll("[data-rt]").forEach(b => b.onclick = () => {
-    const c = document.getElementById("c" + b.dataset.rt);
-    c.innerHTML = `<div class="msg w">Urinish o‘chiriladi va talaba testni qaytadan ishlay oladi. Davom etasizmi? <button class="sm ok" id="y${b.dataset.rt}">Ha</button></div>`;
-    document.getElementById("y" + b.dataset.rt).onclick = async () => {
-      const { data: pf } = await sb.from("proctor_files").select("path").eq("attempt_id", b.dataset.rt);
-      if (pf?.length) await sb.storage.from("proctor").remove(pf.map(x => x.path));
-      const { error } = await sb.from("attempts").delete().eq("id", b.dataset.rt);
-      error ? alert(error.message) : (r.tests = Math.max(0, r.tests - 1), again());
-    };
+  app.querySelectorAll("[data-rs]").forEach(b => b.onclick = () => showResult(b.dataset.rs, "", again, me.role === "admin"));
+  app.querySelectorAll("[data-ev]").forEach(b => b.onclick = async () => {
+    const c = document.getElementById("e" + b.dataset.ev); c.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
+    const { data: ev } = await sb.from("attempt_events").select("*").eq("attempt_id", b.dataset.ev).order("created_at");
+    const L = { tab_hidden: "Boshqa tab/ilovaga o‘tildi", window_blur: "Oyna fokusdan chiqdi", offline: "Internet uzildi", page_closed: "Sahifa yopildi", session_lost: "Sessiya uzildi", page_reopened: "Sahifa qayta ochildi", connection_lost: "Server bilan aloqa uzildi", client_report: "Qoida buzilishi" };
+    c.innerHTML = (ev || []).length ? `<div style="margin-top:8px;font-size:14px">${ev.map(x => `<div>${new Date(x.created_at).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Tashkent" })}: <b>${esc(L[x.event_type] || x.event_type)}</b></div>`).join("")}</div>` : `<div class="msg w">Hodisa yozuvi topilmadi (eski urinish).</div>`;
   });
 }
-
 
 /* ---------- Nazorat: kamera rasmi va ovoz bo‘laklari ---------- */
 function startProctor(Q) {
@@ -705,6 +753,7 @@ async function showSys(me) {
   app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
   <div class="card"><h3>Xotira (bepul tarif chegarasi)</h3><div id="usage"><div class="msg w">Yuklanmoqda...</div></div>
     <p style="font-size:13px;color:var(--mute);margin-bottom:0">Baza hajmi Supabase hisobidan biroz farq qilishi mumkin. Egress (trafik) va oylik foydalanuvchilar soni bu yerda ko‘rinmaydi: ularni Supabase Dashboard’da kuzating.</p></div>
+  <div class="card"><h3>Audit jurnali (oxirgi 50 ta)</h3><div id="aud"><div class="msg w" style="margin:0">Yuklanmoqda...</div></div></div>
   <div class="card"><h3>Zaxira nusxa (eksport)</h3>
     <p style="color:var(--mute);margin-top:0">Muhim o‘zgarishdan va har testdan oldin yuklab oling. Fayllarda shaxsiy ma’lumotlar bor, xavfsiz joyda saqlang.</p>
     <p><button id="exall">Hammasini yuklab olish (bitta fayl)</button></p>
@@ -717,6 +766,11 @@ async function showSys(me) {
   document.getElementById("usage").innerHTML = error ? `<div class="msg e">${esc(error.message)}. 1-bosqich SQL i (bosqich1-tizim.sql) ishga tushirilganmi?</div>`
     : usageBar("Baza (database)", +u.db_bytes || 0, 500 * 1048576) + usageBar("Fayllar (storage)", +u.storage_bytes || 0, 1024 * 1048576) +
       `<p style="margin:0;color:var(--mute);font-size:14px">Qatorlar (taxminiy): ${Object.entries(u.rows || {}).filter(([k]) => SYS_TABLES.includes(k)).map(([k, v]) => `${k}: ${v}`).join(", ") || "-"}</p>`;
+  const au = await sb.from("audit_log").select("*").order("created_at", { ascending: false }).limit(50);
+  const ids = [...new Set((au.data || []).map(x => x.actor).filter(Boolean))];
+  const nm = ids.length ? Object.fromEntries(((await sb.from("profiles").select("id,full_name").in("id", ids)).data || []).map(x => [x.id, x.full_name])) : {};
+  document.getElementById("aud").innerHTML = au.error ? `<div class="msg e" style="margin:0">${esc(au.error.message)}. 4-bosqich SQL i ishga tushirilganmi?</div>`
+    : (au.data || []).length ? au.data.map(x => `<div style="padding:7px 0;border-top:1px solid var(--line);font-size:14px"><b>${esc(x.action)}</b>, ${esc(nm[x.actor] || "tizim")}<br><small style="color:var(--mute)">${new Date(x.created_at).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tashkent" })}. ${esc(JSON.stringify(x.detail || {}).slice(0, 160))}</small></div>`).join("") : `<p style="margin:0;color:var(--mute)">Hozircha yozuv yo‘q.</p>`;
   const xp = document.getElementById("xp"), day = new Date().toISOString().slice(0, 10);
   const run = async (list, file) => {
     const res = {};
