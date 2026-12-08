@@ -360,23 +360,68 @@ async function loadTests(p) {
   box.querySelectorAll("[data-rs]").forEach(x => x.onclick = () => showResult(x.dataset.rs));
 }
 
-function showRules(b, p) {
-  app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(b.title)}</h2></div><div class="card"><h3>Test qoidalari</h3>
-    <ul style="padding-left:20px;line-height:1.7"><li>${b.pick_count} ta savol, ${b.duration_min} daqiqa. Vaqt serverda hisoblanadi.</li>
-    <li>Test boshlangach boshqa oyna yoki ilovaga o‘tsangiz, test <b>avtomatik yakunlanadi</b> va qayta ishlab bo‘lmaydi.</li>
-    <li>Sahifani yopib qayta ochsangiz ham test yakunlanadi.</li><li>Har javobingiz bosilganda saqlanadi.</li><li>Test davomida kamera orqali vaqti-vaqti bilan rasm olinadi, mikrofon gap eshitilganda qisqa ovoz yozadi. Yozuvlarni faqat administrator ko‘radi.</li></ul>
-    <label style="display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px"><input type="checkbox" id="ok1" style="width:auto;margin-top:5px"><span>Kamera va mikrofon orqali nazorat qilinishimga roziman.</span></label>
-    <div id="err"></div><p><button id="go2">Tushundim, boshlash</button> <button class="ghost" id="no">Orqaga</button></p></div>`;
+const PROCTOR_CAMERA = true;   // kamera/mikrofon (4-bosqichda olib tashlanadi)
+
+// Test oldidan tizim tekshiruvi: internet, server bilan aloqa, sessiya
+async function preflight() {
+  const rows = [], add = (ok, t) => rows.push({ ok, t });
+  const online = navigator.onLine !== false;
+  add(online, online ? "Internet aloqasi bor" : "Internet aloqasi yo‘q");
+  if (!online) return { ok: false, rows };
+  let sess = null;
+  try { sess = (await sb.auth.getSession()).data.session; } catch (e) {}
+  if (sess && sess.expires_at * 1000 - Date.now() < 600000) { try { await sb.auth.refreshSession(); } catch (e) {} }
+  const t0 = performance.now();
+  const { data, error } = await sb.rpc("session_check");
+  const ms = Math.round(performance.now() - t0);
+  const srv = !error && !!data && ms < 5000;
+  add(srv, srv ? `Server bilan aloqa yaxshi (${ms} ms)` : "Server bilan aloqa yo‘q yoki juda sekin");
+  const ses = srv && !!data.uid && data.ok === true;
+  add(ses, ses ? "Test sessiyasi faol" : "Test sessiyasi faol emas: qayta kiring");
+  return { ok: rows.every(r => r.ok), rows };
+}
+const pfHtml = r => r.rows.map(x => `<div style="color:${x.ok ? "var(--ok)" : "var(--bad)"}">${x.ok ? "✓" : "✗"} ${esc(x.t)}</div>`).join("");
+
+async function showRules(b, p) {
+  app.innerHTML = `<div class="card"><div class="msg w" style="margin:0">Qoidalar yuklanmoqda...</div></div>`;
+  const R = await sb.rpc("get_rules");
+  if (R.error || !R.data) {
+    app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(b.title)}</h2></div><div class="card"><div class="msg e" style="margin:0">Qoidalarni yuklab bo‘lmadi${R.error ? ": " + esc(R.error.message) : ""}. Administratorga murojaat qiling.</div><p><button class="ghost" id="no">Orqaga</button></p></div>`;
+    document.getElementById("no").onclick = route; return;
+  }
+  const rules = R.data;
+  app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(b.title)}</h2></div><div class="card"><h3>Test oldidan qoidalar</h3>
+    <p style="color:var(--mute);margin-top:0">${b.pick_count} ta savol, ${b.duration_min} daqiqa. Vaqt serverda hisoblanadi.</p>
+    <ol style="padding-left:20px;line-height:1.7">${rules.items.map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+    <label style="display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px;margin:12px 0"><input type="checkbox" id="okr" style="width:auto;margin-top:5px"><span>${esc(rules.confirm_text)}</span></label>
+    ${PROCTOR_CAMERA ? `<label style="display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px;margin:12px 0"><input type="checkbox" id="ok1" style="width:auto;margin-top:5px"><span>Kamera va mikrofon orqali nazorat qilinishimga roziman.</span></label>` : ""}
+    <h3 style="margin-top:16px">Tizim tekshiruvi</h3><div id="pf"><div class="msg w" style="margin:0">Tekshirilmoqda...</div></div>
+    <p><button class="sm ghost" id="pf2">Qayta tekshirish</button></p>
+    <div id="err"></div><p><button id="go2" disabled>Boshlash</button> <button class="ghost" id="no">Orqaga</button></p></div>`;
+  const go = document.getElementById("go2"), okr = document.getElementById("okr"), ok1 = document.getElementById("ok1");
+  let pfOk = false;
+  const upd = () => { go.disabled = !(okr.checked && pfOk && (!PROCTOR_CAMERA || ok1.checked)); };
+  const runPf = async () => { document.getElementById("pf").innerHTML = `<div class="msg w" style="margin:0">Tekshirilmoqda...</div>`; const r = await preflight(); pfOk = r.ok; document.getElementById("pf").innerHTML = pfHtml(r); upd(); return r; };
+  okr.onchange = upd; if (ok1) ok1.onchange = upd;
+  document.getElementById("pf2").onclick = runPf;
   document.getElementById("no").onclick = route;
-  document.getElementById("go2").onclick = async e => {
-    if (!document.getElementById("ok1").checked) return msg("err", "Davom etish uchun rozilik belgisini qo‘ying.");
-    e.target.disabled = true; msg("err", "Kamera va mikrofon tekshirilmoqda. Ruxsat so‘ralsa, “Ruxsat berish” ni bosing...", "w");
-    let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: "user" }, audio: true }); }
-    catch { e.target.disabled = false; return msg("err", "Kamera va mikrofonga ruxsat bering. Ularsiz test boshlanmaydi."); }
+  runPf();
+  go.onclick = async e => {
+    e.target.disabled = true;
+    const r = await runPf();                       // boshlashdan oldin yana tekshiriladi
+    if (!r.ok) return msg("err", "Tizim tekshiruvi muvaffaqiyatli emas. Test boshlanmadi.");
+    let stream = null;
+    if (PROCTOR_CAMERA) {
+      msg("err", "Kamera va mikrofon tekshirilmoqda. Ruxsat so‘ralsa, “Ruxsat berish” ni bosing...", "w");
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: "user" }, audio: true }); }
+      catch { e.target.disabled = false; return msg("err", "Kamera va mikrofonga ruxsat bering. Ularsiz test boshlanmaydi."); }
+    }
+    const stop = () => stream && stream.getTracks().forEach(t => t.stop());
+    const acc = await sb.rpc("accept_rules", { p_book: b.id, p_version: rules.version });
+    if (acc.error) { stop(); e.target.disabled = false; return msg("err", acc.error.message); }
     const { data, error } = await sb.rpc("start_attempt", { p_book: b.id });
-    if (error) { stream.getTracks().forEach(t => t.stop()); e.target.disabled = false; return msg("err", error.message); }
-    if (data.resumed) { stream.getTracks().forEach(t => t.stop()); await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
+    if (error) { stop(); e.target.disabled = false; return msg("err", error.message); }
+    if (data.resumed) { stop(); await sb.rpc("finish_attempt", { p_attempt: data.id, p_status: "kicked", p_reason: "Test oynasi qayta ochildi" }); return showResult(data.id, "Test oynasi qayta ochilgani uchun yakunlandi."); }
     showQuiz(data.id, stream);
   };
 }
