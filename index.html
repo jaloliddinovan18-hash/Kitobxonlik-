@@ -169,6 +169,7 @@ async function showAdmin(me) {
   if (adminTab === "books") return showBooks(me);
   if (adminTab === "report") return showReportTab(me);
   if (adminTab === "sys") return showSys(me);
+  if (adminTab === "sched") return showSched(me);
   const PS = 50, esq = appQ.replace(/[,()%*\\]/g, " ").trim();
   const addQ = q => esq ? q.or(`full_name.ilike.%${esq}%,login.ilike.%${esq}%,group_name.ilike.%${esq}%,tutor_name.ilike.%${esq}%`) : q;
   const cnt = st => { let q = sb.from("profiles").select("id", { count: "exact", head: true }).neq("id", me.id); if (appRole) q = q.eq("role", appRole); return st ? q.eq("status", st) : q; };
@@ -240,7 +241,7 @@ async function showAdmin(me) {
 
 /* ---------- Kitoblar va savollar ---------- */
 const MONTHS = ["Sinov testi (hisobga kirmaydi)","Yanvar","Fevral","Mart","Aprel","May"];
-const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button><button data-t="report" class="${adminTab==="report"?"on":""}">Natijalar</button><button data-t="sys" class="${adminTab==="sys"?"on":""}">Tizim</button></div>`;
+const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminTab==="apps"?"on":""}">Arizalar</button><button data-t="books" class="${adminTab==="books"?"on":""}">Kitoblar va savollar</button><button data-t="report" class="${adminTab==="report"?"on":""}">Natijalar</button><button data-t="sched" class="${adminTab==="sched"?"on":""}">Test jadvali</button><button data-t="sys" class="${adminTab==="sys"?"on":""}">Tizim</button></div>`;
 const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
 
 async function showBooks(me) {
@@ -322,15 +323,26 @@ const fmt = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 
 
 async function loadTests(p) {
   const box = document.getElementById("tests");
+  if (!box) return;
   if (p.role === "talaba") await sb.rpc("finalize_expired");
   if (p.role !== "talaba") return loadReport(box, p);
-  const [b, a] = await Promise.all([
+  const [b, a, t] = await Promise.all([
     sb.from("books").select("*").eq("is_open", true).order("week"),
-    sb.from("attempts").select("*, books(title,month)").neq("status", "active").order("started_at", { ascending: false })]);
+    sb.from("attempts").select("*, books(title,month)").neq("status", "active").order("started_at", { ascending: false }),
+    sb.rpc("my_tests")]);
   const yy = (String(p.group_name || "").trim().match(/(\d\d)$/) || [])[1], crs = yy ? 27 - +yy : null;
-  const bks = (b.data || []).filter(k => !k.allowed_courses || k.allowed_courses.includes(crs)), ats = a.data || [];
+  const T = t.data || {}, items = T.items || [], wb = T.windowed || [];
+  const nowS = Date.now() + (T.now ? new Date(T.now).getTime() - Date.now() : 0);
+  const fmtT = x => new Date(x).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tashkent" });
+  const left = ms => { const m = Math.max(1, Math.ceil(ms / 60000)); return m >= 1440 ? `${Math.floor(m / 1440)} kun ${Math.floor(m % 1440 / 60)} soat` : m >= 60 ? `${Math.floor(m / 60)} soat ${m % 60} daqiqa` : `${m} daqiqa`; };
+  const bks = (b.data || []).filter(k => !wb.includes(k.id) && (!k.allowed_courses || k.allowed_courses.includes(crs))), ats = a.data || [];
   const mo = [1, 2, 3, 4, 5].map(m => ats.filter(r => !r.trial && r.books?.month === m).reduce((t, r) => t + +(r.score || 0), 0));
-  box.innerHTML = `<div class="card"><h3>Ochiq testlar</h3>${bks.length ? bks.map(k => `
+  box.innerHTML = `${items.length ? `<div class="card"><h3>Rejalashtirilgan testlar</h3>${items.map((it, i) => {
+      const st = new Date(it.starts_at).getTime(), en = new Date(it.ends_at).getTime();
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
+        <div><b>${esc(it.title)}</b><br><small style="color:var(--mute)">${esc(it.book)}. ${it.pick_count} ta savol, ${it.duration_min} daqiqa.<br>Boshlash vaqti: ${fmtT(it.starts_at)} dan ${fmtT(it.ends_at)} gacha</small></div>
+        ${it.taken ? `<b style="color:var(--mute)">Topshirilgan</b>` : nowS < st ? `<span style="color:var(--warn)">Boshlanishiga ${left(st - nowS)} qoldi</span>` : `<button class="sm" data-gw="${i}">Boshlash</button>`}</div>`;
+    }).join("")}</div>` : ""}<div class="card"><h3>Ochiq testlar</h3>${bks.length ? bks.map(k => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap">
       <div>${esc(k.title)}<br><small style="color:var(--mute)">${k.pick_count} ta savol, ${k.duration_min} daqiqa${k.week === 0 ? ". Hisobga kirmaydi" : ""}</small></div>
       <button class="sm" data-go="${k.id}">Boshlash</button></div>`).join("") : `<p style="margin:0;color:var(--mute)">Hozircha ochiq test yo‘q. Admin testni boshlaganda shu yerda paydo bo‘ladi.</p>`}</div>
@@ -341,6 +353,10 @@ async function loadTests(p) {
       <div>${esc(r.books?.title)}${r.trial ? " (sinov)" : ""}<br><small style="color:var(--mute)">${ST[r.status]}. Ball: <b>${r.score ?? 0}</b>, to‘g‘ri: ${r.correct_count ?? 0}/${r.total ?? 0}</small></div>
       <button class="sm ghost" data-rs="${r.id}">Batafsil</button></div>`).join("")}</div>` : ""}`;
   box.querySelectorAll("[data-go]").forEach(x => x.onclick = () => showRules(bks.find(k => k.id === x.dataset.go), p));
+  box.querySelectorAll("[data-gw]").forEach(x => x.onclick = () => { const it = items[+x.dataset.gw]; showRules({ id: it.book_id, title: it.title, pick_count: it.pick_count, duration_min: it.duration_min }, p); });
+  clearTimeout(window.__lt);   // test boshlanish vaqti kelganda ro‘yxatni yangilash (kamida har 10 daqiqada)
+  const nxt = items.filter(it => !it.taken && new Date(it.starts_at).getTime() > nowS).map(it => new Date(it.starts_at).getTime() - nowS);
+  if (nxt.length) window.__lt = setTimeout(() => loadTests(p), Math.min(Math.min(...nxt), 600000) + 500);
   box.querySelectorAll("[data-rs]").forEach(x => x.onclick = () => showResult(x.dataset.rs));
 }
 
@@ -666,6 +682,60 @@ async function showSys(me) {
   };
   document.getElementById("exall").onclick = async e => { e.target.disabled = true; await run(SYS_TABLES, `zaxira-${day}.json`); e.target.disabled = false; };
   document.querySelectorAll("#extb [data-x]").forEach(b => b.onclick = () => run([b.dataset.x], `${b.dataset.x}-${day}.json`));
+}
+
+
+/* ---------- Test jadvali (admin) ---------- */
+async function showSched(me) {
+  const [W, B] = await Promise.all([
+    sb.from("test_windows").select("*, books(title,week)").order("starts_at", { ascending: false }).limit(100),
+    sb.from("books").select("id,title,week").neq("week", 0).order("week")]);
+  const ws = W.data || [], bs = B.data || [], now = Date.now();
+  const fmtT = x => new Date(x).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tashkent" });
+  const state = w => w.status === "cancelled" ? ["Bekor qilingan", "var(--bad)"] : now < new Date(w.starts_at) ? ["Kutilmoqda", "var(--warn)"] : now <= new Date(w.ends_at) ? ["Ochiq", "var(--ok)"] : ["Tugagan", "var(--mute)"];
+  app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
+  ${W.error ? `<div class="msg e">${esc(W.error.message)}. bosqich2-jadval.sql ishga tushirilganmi?</div>` : ""}
+  <div class="card" style="max-width:640px"><h3>Yangi test rejalashtirish</h3>
+    <label for="sw_b">Kitob</label><select id="sw_b">${bs.map(b => `<option value="${b.id}">${(b.week - 1) % 4 + 1}-hafta (oy ${Math.ceil(b.week / 4)}): ${esc(b.title)}</option>`).join("")}</select>
+    <label for="sw_t">Test nomi (bo‘sh qoldirsangiz, kitob nomi)</label><input id="sw_t">
+    <label for="sw_f">Fakultet</label><select id="sw_f"><option value="">Hamma fakultet</option>${FACULTIES.map(f => `<option>${esc(f)}</option>`).join("")}</select>
+    <label>Kurslar</label><div>${[1, 2, 3, 4].map(c => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:var(--ink)"><input type="checkbox" class="sw_c" data-c="${c}" style="width:auto" checked>${c}-kurs</label>`).join("")}</div>
+    <label for="sw_g">Aniq guruhlar (vergul bilan; bo‘sh = kurs va fakultetdagi hamma guruh)</label><input id="sw_g" placeholder="masalan: 2401, 2402">
+    <div class="grid"><div><label for="sw_s">Boshlanish vaqti</label><input id="sw_s" type="datetime-local"></div>
+      <div><label for="sw_e">Boshlash mumkin bo‘lgan OXIRGI vaqt</label><input id="sw_e" type="datetime-local"></div>
+      <div><label for="sw_d">Test davomiyligi (daqiqa)</label><input id="sw_d" type="number" min="1" max="240" value="30"></div>
+      <div><label for="sw_p">Savollar soni</label><input id="sw_p" type="number" min="1" max="100" value="25"></div></div>
+    <p style="font-size:13px;color:var(--mute)">Vaqtlar Toshkent vaqti bo‘yicha (telefoningiz vaqti to‘g‘ri bo‘lsin). Talaba shu oraliqda testni boshlay oladi, har talabaning vaqti o‘zi boshlaganidan hisoblanadi. Urinish soni: 1. Qayta ochish yo‘q.</p>
+    <div id="swm"></div><p><button id="sw_sv">Rejalashtirish</button></p></div>
+  <div class="card"><h3>Rejalashtirilgan testlar</h3>${ws.length ? ws.map(w => { const [t, c] = state(w); return `
+    <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(w.title)}</b> <span style="color:${c};font-weight:600">${t}</span><br>
+      <small style="color:var(--mute)">${esc(w.books?.title)}. ${fmtT(w.starts_at)} dan ${fmtT(w.ends_at)} gacha. ${w.duration_min} daqiqa, ${w.pick_count} savol.<br>
+      ${w.faculty ? esc(w.faculty) : "Hamma fakultet"}; ${w.courses ? w.courses.join(", ") + "-kurs" : "hamma kurs"}; ${w.groups ? "guruhlar: " + esc(w.groups.join(", ")) : "hamma guruh"}</small>
+      ${w.status === "scheduled" && now <= new Date(w.ends_at) ? `<div><button class="sm bad" data-cx="${w.id}">Bekor qilish</button> <span id="cx${w.id}"></span></div>` : ""}</div>`; }).join("") : `<p style="color:var(--mute);margin:0">Hozircha rejalashtirilgan test yo‘q.</p>`}</div>`;
+  bindOut(); bindTabs(me);
+  document.getElementById("sw_sv").onclick = async e => {
+    const bk = bs.find(b => b.id === val("sw_b")), st = val("sw_s"), en = val("sw_e");
+    if (!bk) return msg("swm", "Avval kitob tanlang.");
+    if (!st || !en) return msg("swm", "Boshlanish va oxirgi boshlash vaqtini kiriting.");
+    if (new Date(en) <= new Date(st)) return msg("swm", "Oxirgi vaqt boshlanish vaqtidan keyin bo‘lsin.");
+    const cs = [...document.querySelectorAll(".sw_c")].filter(i => i.checked).map(i => +i.dataset.c);
+    if (!cs.length) return msg("swm", "Kamida bitta kursni tanlang.");
+    const gr = val("sw_g").split(",").map(x => x.trim()).filter(Boolean);
+    const row = { book_id: bk.id, title: val("sw_t") || bk.title, faculty: val("sw_f") || null, courses: cs.length === 4 ? null : cs, groups: gr.length ? gr : null,
+      starts_at: new Date(st).toISOString(), ends_at: new Date(en).toISOString(), duration_min: +val("sw_d") || 30, pick_count: +val("sw_p") || 25 };
+    e.target.disabled = true;
+    const { error } = await sb.from("test_windows").insert(row);
+    e.target.disabled = false;
+    error ? msg("swm", "Xatolik: " + error.message) : showSched(me);
+  };
+  app.querySelectorAll("[data-cx]").forEach(b => b.onclick = () => {
+    const c = document.getElementById("cx" + b.dataset.cx);
+    c.innerHTML = `<span class="msg w" style="display:inline-block;margin:6px 0">Test bekor qilinadi (o‘chirilmaydi). <button class="sm bad" id="cy${b.dataset.cx}">Ha</button></span>`;
+    document.getElementById("cy" + b.dataset.cx).onclick = async () => {
+      const { error } = await sb.from("test_windows").update({ status: "cancelled" }).eq("id", b.dataset.cx);
+      error ? alert(error.message) : showSched(me);
+    };
+  });
 }
 
 if (CONFIGURED) route().catch(() => showAuth());
