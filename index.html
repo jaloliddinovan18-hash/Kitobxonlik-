@@ -245,7 +245,7 @@ const tabsHtml = () => `<div class="chips"><button data-t="apps" class="${adminT
 const bindTabs = me => app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { adminTab = b.dataset.t; showAdmin(me); });
 
 async function showBooks(me) {
-  const { data, error } = await sb.from("books").select("*, questions(count)").order("week");
+  const { data, error } = await sb.from("books").select("*, questions(count)").eq("questions.archived", false).order("week");
   const bs = data || [];
   app.innerHTML = `<div class="top"><h2 style="margin:0">Admin paneli</h2>${logoutBtn}</div>${tabsHtml()}
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
@@ -301,11 +301,11 @@ async function handleDocx(file, book, me) {
       ${problems.length ? `<div class="msg e">${problems.slice(0, 8).map(esc).join("<br>")}</div><p style="font-size:13px;color:var(--mute)">Faylni tuzatib, qayta yuklang.</p>` : ""}
       ${qs[0] ? `<p style="color:var(--mute)">Birinchi savol: ${esc(qs[0].q_text)}<br>To‘g‘ri javob: ${esc(qs[0].options[qs[0].correct])}</p>` : ""}
       <div id="smsg"></div><button id="sv" ${qs.length && !problems.length ? "" : "disabled"}>Saqlash (${qs.length} ta)</button>
-      <p style="font-size:13px;color:var(--mute)">Saqlasangiz, bu kitobning avvalgi savollari almashtiriladi.</p></div>`;
+      <p style="font-size:13px;color:var(--mute)">Saqlasangiz, bu kitobning avvalgi savollari arxivga o‘tadi (o‘chirilmaydi, eski natijalar saqlanadi) va yangilari ishlatiladi.</p></div>`;
     box.scrollIntoView({ behavior: "smooth" });
     document.getElementById("sv").onclick = async e => {
       e.target.disabled = true;
-      const del = await sb.from("questions").delete().eq("book_id", book.id);
+      const del = await sb.from("questions").update({ archived: true }).eq("book_id", book.id).eq("archived", false);
       if (del.error) { e.target.disabled = false; return msg("smsg", "Xatolik: " + del.error.message); }
       for (let i = 0; i < qs.length; i += 50) {
         const { error } = await sb.from("questions").insert(qs.slice(i, i + 50).map(q => ({ ...q, book_id: book.id })));
@@ -541,7 +541,10 @@ async function showResult(id, note = "", back = route, full = false) {
   app.innerHTML = `<div class="top"><h2 style="margin:0">Natija</h2><button class="ghost" id="bk">Orqaga</button></div>
   ${note ? `<div class="msg e" style="margin-top:0;margin-bottom:14px">${esc(note)}</div>` : ""}
   <div class="card"><p style="font-size:20px;margin:0">Ball: <b>${data.score}</b> (to‘g‘ri: ${data.correct} / ${data.total})</p>
-    <p style="color:var(--mute);margin-bottom:0">Holat: ${ST[data.status]}${data.trial ? ". Sinov testi hisobga kirmaydi." : ""}</p></div>
+    <p style="color:var(--mute);margin-bottom:0">Holat: ${ST[data.status]}${data.trial ? ". Sinov testi hisobga kirmaydi." : ""}</p>
+    ${data.status === "finished" && data.total > 0 ? (Math.abs(data.correct / data.total - data.score) < 0.006
+      ? `<p style="margin:8px 0 0;color:var(--mute)">Ball qanday hisoblandi: to‘g‘ri javoblar / jami savollar × 1 = ${data.correct} / ${data.total} × 1 = <b>${data.score}</b></p>`
+      : `<p style="margin:8px 0 0;color:var(--mute)">Bu ball administrator tomonidan tuzatilgan.</p>`) : ""}</div>
   ${(["kicked", "disqualified"].includes(data.status) && !full) ? "" : `<div class="card"><h3>Savollar bo‘yicha</h3>${data.items.map(it => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${it.pos}.</b> ${esc(it.q)}<br>
     ${it.chosen == null ? `<span style="color:var(--warn)">Javob berilmagan</span>` : it.ok ? `<span style="color:var(--ok)">To‘g‘ri javob berilgan</span>` : `<span style="color:var(--bad)">Noto‘g‘ri javob berilgan</span>`}
     ${it.correct != null ? `<br><span style="color:var(--mute)">To‘g‘ri javob: ${esc(it.options[it.correct])}</span>` : ""}</div>`).join("")}</div>`}`;
@@ -599,15 +602,16 @@ const loadBack = me => me.role === "admin" ? showAdmin(me) : showProfile(me);
 async function showStudent(r, me, back) {
   const { data: ats, error } = await sb.from("attempts").select("*, books(title,week)").eq("user_id", r.user_id).eq("trial", false).order("started_at");
   const again = () => showStudent(r, me, back);
+  const scAll = me.role === "admin" && (ats || []).length ? (await sb.from("score_changes").select("*").in("attempt_id", ats.map(a => a.id)).order("changed_at")).data || [] : [];
   app.innerHTML = `<div class="top"><h2 style="margin:0">${esc(r.full_name)}</h2><button class="ghost" id="bk">Orqaga</button></div>
   ${error ? `<div class="msg e">${esc(error.message)}</div>` : ""}
   <div class="card"><dl><dt>Fakultet</dt><dd>${esc(r.faculty)}</dd><dt>Guruh</dt><dd>${esc(r.group_name)}</dd><dt>Tyutor</dt><dd>${esc(r.tutor_name)}</dd><dt>Jami ball</dt><dd><b>${r.total}</b> / 20 (o‘rin: ${r.rank})</dd></dl></div>
   ${me.role === "admin" ? `<div class="card"><h3>Parolni yangilash</h3><label for="rp">Yangi parol (kamida 6 belgi)</label><input id="rp" autocomplete="off"><div id="rpm"></div><p><button class="sm" id="rpb">Parolni o‘rnatish</button></p></div>` : ""}
   <div class="card"><h3>Topshirilgan testlar</h3><div id="ml"></div>${(ats || []).length ? (ats || []).map(a => `
     <div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(a.books?.title)}</b><br>
-      <small style="color:${["kicked", "disqualified"].includes(a.status) ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>
+      <small style="color:${["kicked", "disqualified"].includes(a.status) ? "var(--bad)" : "var(--mute)"}">${ST[a.status]}${a.kick_reason ? ": " + esc(a.kick_reason) : ""}. Ball: ${a.score ?? "-"}, to‘g‘ri: ${a.correct_count ?? 0}/${a.total ?? 0}</small><br>${scAll.filter(c => c.attempt_id === a.id).map(c => `<small style="color:var(--warn)">Ball tuzatilgan: ${c.old_score} → ${c.new_score}. Sabab: ${esc(c.reason)}</small><br>`).join("")}
       ${a.status !== "active" ? `<button class="sm ghost" data-rs="${a.id}">Savollar bo‘yicha</button> ` : ""}
-      ${me.role === "admin" ? `<button class="sm ghost" data-px="${a.id}">Nazorat yozuvlari</button> ` : ""}${["kicked", "disqualified"].includes(a.status) ? `<button class="sm ghost" data-ev="${a.id}">Hodisalar</button>` : ""}<div id="e${a.id}"></div><div id="p${a.id}"></div></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
+      ${me.role === "admin" ? `<button class="sm ghost" data-px="${a.id}">Nazorat yozuvlari</button> ` : ""}${["kicked", "disqualified"].includes(a.status) ? `<button class="sm ghost" data-ev="${a.id}">Hodisalar</button>` : ""}${me.role === "admin" && a.status !== "active" ? `<button class="sm ghost" data-vf="${a.id}">Tekshirish</button> ` : ""}${me.role === "admin" && a.status === "finished" ? `<button class="sm ghost" data-aj="${a.id}">Ballni tuzatish</button> ` : ""}<div id="e${a.id}"></div><div id="f${a.id}"></div><div id="p${a.id}"></div></div>`).join("") : `<p style="color:var(--mute);margin:0">Hali haqiqiy test topshirmagan.</p>`}</div>`;
   document.getElementById("bk").onclick = back;
   app.querySelectorAll("[data-px]").forEach(b => b.onclick = async () => {
     const c = document.getElementById("p" + b.dataset.px); c.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
@@ -629,6 +633,25 @@ async function showStudent(r, me, back) {
     error ? msg("rpm", error.message) : (msg("rpm", "Parol yangilandi. Talabaga yangi parolni yetkazing.", "s"), document.getElementById("rp").value = "");
   };
   app.querySelectorAll("[data-rs]").forEach(b => b.onclick = () => showResult(b.dataset.rs, "", again, me.role === "admin"));
+  app.querySelectorAll("[data-vf]").forEach(b => b.onclick = async () => {
+    const c = document.getElementById("f" + b.dataset.vf);
+    const { data, error } = await sb.rpc("verify_attempt", { p_attempt: b.dataset.vf });
+    c.innerHTML = error ? `<div class="msg e">${esc(error.message)}. 5-bosqich SQL i ishga tushirilganmi?</div>`
+      : `<div class="msg ${data.mos ? "s" : "w"}">Saqlangan ball: ${data.saqlangan}. Qayta hisoblangan: ${data.hisoblangan} (to‘g‘ri ${data.togri}/${data.jami}). ${data.mos ? "Mos keladi." : data.tuzatilgan ? "Farq bor: ball administrator tomonidan tuzatilgan." : "MOS KELMAYDI."}</div>`;
+  });
+  app.querySelectorAll("[data-aj]").forEach(b => b.onclick = () => {
+    const id = b.dataset.aj, c = document.getElementById("f" + id);
+    c.innerHTML = `<div class="msg w" style="margin-top:8px"><label for="ajs${id}">Yangi ball (0 dan 1 gacha)</label><input id="ajs${id}" type="number" step="0.01" min="0" max="1">
+      <label for="ajr${id}">Sabab (majburiy, jurnalga yoziladi)</label><input id="ajr${id}"><div id="ajm${id}"></div><p><button class="sm" id="ajb${id}">Saqlash</button></p></div>`;
+    document.getElementById("ajb" + id).onclick = async e => {
+      const sc = parseFloat(document.getElementById("ajs" + id).value), why = val("ajr" + id);
+      if (isNaN(sc) || sc < 0 || sc > 1) return msg("ajm" + id, "Ballni 0 dan 1 gacha kiriting.");
+      if (why.length < 5) return msg("ajm" + id, "Sababni yozing (kamida 5 belgi).");
+      e.target.disabled = true;
+      const { error } = await sb.rpc("admin_adjust_score", { p_attempt: id, p_score: sc, p_reason: why });
+      error ? (e.target.disabled = false, msg("ajm" + id, error.message)) : again();
+    };
+  });
   app.querySelectorAll("[data-ev]").forEach(b => b.onclick = async () => {
     const c = document.getElementById("e" + b.dataset.ev); c.innerHTML = `<div class="msg w">Yuklanmoqda...</div>`;
     const { data: ev } = await sb.from("attempt_events").select("*").eq("attempt_id", b.dataset.ev).order("created_at");
